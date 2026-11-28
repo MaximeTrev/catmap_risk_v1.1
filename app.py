@@ -3477,8 +3477,10 @@ def _rain_prep_section():
                    "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement ; l'export demande le rôle « Éditeur de ressources "
                    "Earth Engine » sur le compte de service.\n\n" + refs_md("era5land", "era5", "gev", "gee"), wide=True, label_style="font-size:.875rem")
         year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
-        block = int(st.selectbox("Taille de bloc de calcul (heures)", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block",
-                                 help="Nombre d'heures parcourues par bloc : plus petit = tâches plus courtes mais plus de blocs (chacun est amorcé sur 168 h). Le même réglage sert au test et à l'export."))
+        block = int(_select_help("Taille de bloc de calcul (heures)",
+                                 "Nombre d'heures parcourues par bloc de calcul : plus petit = tâches plus courtes mais plus de blocs (chacun est amorcé sur 168 h "
+                                 "de pluie précédente). Le même réglage sert au test et à l'export. Défaut : 480 h ; à réduire si Earth Engine signale un dépassement "
+                                 "de mémoire ou de délai.", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Calcul de contrôle dans Earth Engine (peut durer quelques minutes)…"):
