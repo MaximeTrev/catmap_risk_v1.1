@@ -3491,39 +3491,41 @@ def _rain_prep_section():
         if c1.button("2. Préparer le dossier d'assets", key="rf_prep"):
             ee_p, ee_a = _ee_credentials()
             try:
-                st.session_state["rf_msg"] = "Dossier prêt : " + rf.prepare_folder(ee_p, ee_a)
-            except rf.TileError as e:
-                st.session_state["rf_msg"] = f"Échec : {e}"
+                with st.spinner("Vérification du dossier dans Earth Engine…"):
+                    st.session_state["rf_msg"] = ("ok", "Dossier prêt : " + rf.prepare_folder(ee_p, ee_a) + " (créé ou déjà existant ; droits d'écriture validés).")
+            except Exception as e:                              # noqa: BLE001
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         ok = st.checkbox(f"Le test est concluant : lancer l'export de {rf.START_YEAR} à {rf.END_YEAR} ({rf.END_YEAR - rf.START_YEAR + 1} tâches)", key="rf_ok")
         if c2.button("3. Lancer toutes les années", key="rf_all", disabled=not ok):
             ee_p, ee_a = _ee_credentials()
             try:
                 rows = rf.submit_years(ee_p, ee_a, list(range(rf.START_YEAR, rf.END_YEAR + 1)), block)
                 n = sum(r["résultat"] == "soumis" for r in rows)
-                st.session_state["rf_msg"] = f"{n} tâche(s) soumise(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
+                st.session_state["rf_msg"] = ("ok", f"{n} tâche(s) soumise(s) ; elles tournent sur les serveurs Earth Engine, application fermée.")
                 bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
                 if bad:
-                    st.session_state["rf_msg"] += f" {len(bad)} échec(s) de soumission, par exemple : {bad[0]['détail']}"
+                    st.session_state["rf_msg"] = ("err", st.session_state["rf_msg"][1] + f" {len(bad)} échec(s) de soumission, par exemple : {bad[0]['détail']}")
             except rf.TileError as e:
-                st.session_state["rf_msg"] = f"Échec : {e}"
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         d1, d2 = st.columns(2)
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
             try:
                 st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a)
             except rf.TileError as e:
-                st.session_state["rf_msg"] = f"Échec : {e}"
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if d2.button("Relancer les échecs", key="rf_retry"):
             ee_p, ee_a = _ee_credentials()
             try:
                 rows, _ = rf.status_table(ee_p, ee_a)
                 todo = rf.failed_years(rows) + [r["année"] for r in rows if r["état"] == "non lancé"]
                 sub = rf.submit_years(ee_p, ee_a, todo, block) if todo else []
-                st.session_state["rf_msg"] = f"{sum(r['résultat'] == 'soumis' for r in sub)} tâche(s) relancée(s) sur {len(todo)}."
+                st.session_state["rf_msg"] = ("ok", f"{sum(r['résultat'] == 'soumis' for r in sub)} tâche(s) relancée(s) sur {len(todo)}.")
             except rf.TileError as e:
-                st.session_state["rf_msg"] = f"Échec : {e}"
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if st.session_state.get("rf_msg"):
-            st.caption(st.session_state["rf_msg"])
+            kind, msg = st.session_state["rf_msg"]
+            (st.success if kind == "ok" else st.error)(msg)
         if st.session_state.get("rf_stat"):
             rows, count = st.session_state["rf_stat"]
             st.caption(" ; ".join(f"{k} : {v}" for k, v in count.items()))
