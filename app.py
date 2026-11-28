@@ -3469,7 +3469,7 @@ def _rain_prep_section():
                    "**Étape 1** : pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 jour, 7 jours), maximum annuel de la pluie cumulée sur une fenêtre glissante "
                    "d'un pas horaire, calculé dans Earth Engine à partir d'ERA5-Land horaire (≈ 11 km, terres émergées, bande total_precipitation_hourly) puis "
                    f"exporté dans un asset par année ({rf.START_YEAR} à {rf.END_YEAR}). 1950 est écartée : la série commence le 1er janvier 1950 à 01 h. "
-                   "Une fenêtre démarrant en décembre peut finir en janvier : elle compte pour l'année de son départ. Valeurs stockées en dixièmes de mm.\n\n"
+                   "Une fenêtre à cheval sur deux années compte pour l'année où elle se termine. Valeurs stockées en dixièmes de mm.\n\n"
                    "**Étapes suivantes** : moyenne des maxima sur la zone d'analyse (maille du point pour 1 à 5 km ; moyenne pondérée par la surface des mailles pour "
                    "10 km et les bassins), ajustement d'une loi GEV sur les maxima annuels par moments L, périodes de retour.\n\n"
                    "**Limites** : une réanalyse lisse et sous-estime les pluies extrêmes de courte durée (valeurs à lire comme des ordres de grandeur) ; la moyenne "
@@ -3478,7 +3478,7 @@ def _rain_prep_section():
                    "Earth Engine » sur le compte de service.\n\n" + refs_md("era5land", "era5", "gev", "gee"), wide=True, label_style="font-size:.875rem")
         year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
         block = int(st.selectbox("Taille de bloc de calcul (heures)", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block",
-                                 help="Plus petit = moins de mémoire par tâche Earth Engine, mais plus de blocs (calcul plus long). Le même réglage sert au test et à l'export."))
+                                 help="Nombre d'heures parcourues par bloc : plus petit = tâches plus courtes mais plus de blocs (chacun est amorcé sur 168 h). Le même réglage sert au test et à l'export."))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Calcul de contrôle dans Earth Engine (peut durer quelques minutes)…"):
