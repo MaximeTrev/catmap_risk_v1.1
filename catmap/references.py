@@ -13,6 +13,9 @@ REFS = {
             "Hosking, J. R. M. (1990), op. cit. (estimation par moments L)."],
     "era5": ["Hersbach, H., et al. (2020). The ERA5 global reanalysis. *Quarterly Journal of the Royal Meteorological Society*, 146(730), 1999–2049. "
              "doi:10.1002/qj.3803."],
+    "era5land": ["Muñoz-Sabater, J., et al. (2021). ERA5-Land: a state-of-the-art global reanalysis dataset for land applications. *Earth System Science "
+                 "Data*, 13, 4349–4383. doi:10.5194/essd-13-4349-2021 (maille de 0,1°, terres émergées, 1950 à aujourd'hui).",
+                 "Jeu de données Earth Engine : ECMWF/ERA5_LAND/HOURLY, bande total_precipitation_hourly (m)."],
     "tracks": ["Hodges, K. I. (1994). A general method for tracking analysis and its application to meteorological data. *Monthly Weather Review*, "
                "122(11), 2573–2586.",
                "Ullrich, P. A., et al. (2021). TempestExtremes v2.1: a community framework for feature detection, tracking, and analysis in large "
