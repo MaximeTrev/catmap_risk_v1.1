@@ -3487,7 +3487,7 @@ def _rain_prep_section():
                 st.session_state["rf_diag"] = rf.diagnose(ee_p, ee_a, year, block)
         if st.session_state.get("rf_diag"):
             _stretch(st.dataframe, pd.DataFrame(st.session_state["rf_diag"]), hide_index=True)
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns([3, 3, 1])
         if c1.button("2. Préparer le dossier d'assets", key="rf_prep"):
             ee_p, ee_a = _ee_credentials()
             try:
@@ -3507,6 +3507,14 @@ def _rain_prep_section():
                     st.session_state["rf_msg"] = ("err", st.session_state["rf_msg"][1] + f" {len(bad)} échec(s) de soumission, par exemple : {bad[0]['détail']}")
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
+        with c3:
+            _help_icon("**Export à l'échelle du monde.** Chaque tâche calcule une année entière sur toutes les terres émergées d'ERA5-Land (rectangle "
+                       "−180° à 180°, −90° à 90° ; la mer est masquée), et non sur vos points : une fois les 75 assets prêts dans Earth Engine, n'importe quel "
+                       "point, un seul ou des centaines de milliers, se lit sans recalcul.\n\n"
+                       "**Pourquoi cocher la case.** Le bouton soumet 75 tâches d'un coup ; chacune consomme du temps de calcul et du quota Earth Engine. Si le test "
+                       "(1) n'est pas concluant (mémoire, délai, bande absente), les 75 tâches échoueraient à leur tour. La case vous oblige à vérifier le test "
+                       "avant de lancer. Les tâches tournent ensuite sur les serveurs Earth Engine, application fermée ; « Suivre l'avancement » donne leur état et "
+                       "« Relancer les échecs » reprend celles qui ont échoué.", left=True, wide=True)
         d1, d2 = st.columns(2)
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
@@ -3530,6 +3538,54 @@ def _rain_prep_section():
             rows, count = st.session_state["rf_stat"]
             st.caption(" ; ".join(f"{k} : {v}" for k, v in count.items()))
             _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+
+
+def _rain_return_section(df, lat_c, lon_c, zone, name):
+    """Phase 2, étape 2 : pluies de période de retour par point (maxima annuels ERA5-Land moyennés sur la zone, loi GEV)."""
+    with st.expander("Pluies de période de retour (ERA5-Land, loi GEV)"):
+        _help_line("Méthode, hypothèses et références",
+                   "**Principe** : pour chaque point, les maxima annuels de pluie (1 h, 3 h, 6 h, 1 jour, 7 jours ; assets de l'étape de préparation) sont moyennés sur "
+                   "la **même zone que les seuils de susceptibilité** : maille du point pour une fenêtre de 1 à 5 km (la maille ERA5-Land fait environ 11 km), moyenne "
+                   "pondérée par la surface des mailles pour 10 km et pour un bassin HydroBASINS (approximation du bassin versant par l'unité de drainage). Une loi "
+                   "**GEV** est ensuite ajustée sur cette série de maxima annuels par la **méthode des moments L** (Hosking, 1990 ; Hosking, Wallis et Wood, 1985), "
+                   "pour chaque durée ; la pluie de période de retour T est le quantile de probabilité 1 − 1/T. Les niveaux de retour sont rendus non décroissants avec "
+                   "la durée.\n\n"
+                   "**Hypothèses** : maxima annuels indépendants et de même loi (série stationnaire, sans tendance climatique) ; le paramètre de forme est borné à "
+                   f"[{rf.K_BOUNDS[0]}, {rf.K_BOUNDS[1]}] (bornes larges choisies par CatMap, à valider) ; au moins {rf.MIN_YEARS} années exportées.\n\n"
+                   "**Limites** : réanalyse (≈ 11 km) qui lisse et sous-estime les pluies extrêmes de courte durée ; la moyenne des maxima de mailles voisines surestime "
+                   "un peu le maximum de la pluie moyenne sur une grande zone ; périodes de retour élevées (100 ans) peu précises avec une série de 75 ans (incertitude "
+                   "de l'ajustement non calculée ici) ; ordres de grandeur, à confronter aux statistiques locales (Météo-France, etc.) quand elles existent.\n\n"
+                   "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n" + refs_md("era5land", "gev", "era5", "gee"),
+                   wide=True, label_style="font-size:.875rem")
+        periods = st.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=list(rf.RETURN_PERIODS), key="rr_periods")
+        st.caption(f"Zone utilisée : {'bassin HydroBASINS niveau ' + str(zone['level']) if zone['kind'] == 'basin' else 'fenêtre de ' + format(zone['radius_km'], 'g') + ' km'} "
+                   "(celle choisie plus haut). Nécessite que les 75 assets annuels soient terminés.")
+        if st.button("Calculer les pluies de période de retour", key="rr_go", disabled=not periods):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                with st.spinner("Lecture des maxima annuels et ajustement GEV…"):
+                    res_, summ_ = rf.estimate(df, lat_c, lon_c, zone, ee_p, ee_a, periods=periods,
+                                              on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                st.session_state["rr_result"] = (name, len(df), res_, summ_)
+            except (rf.TileError, ValueError) as e:
+                st.error(f"Pluies : {e}")
+            bar.empty()
+        got = st.session_state.get("rr_result")
+        if not got or got[0] != name or got[1] != len(df):
+            return
+        _, _, res_, summ_ = got
+        m = st.columns(4)
+        m[0].metric("Points", summ_["points"])
+        m[1].metric("Années utilisées", summ_["annees"])
+        m[2].metric("Hors terre / couverture", summ_["hors_terre"])
+        m[3].metric("Lots en échec", summ_["echecs"])
+        new_cols = [c for c in res_.columns if c.startswith(rf.RISK + "_")]
+        valid = res_[rf.COL_STATUS] == "ok"
+        _cross_table(res_, new_cols, valid, "rr_tbl", "Seulement les points calculés")
+        st.download_button("Télécharger les pluies (CSV)", _csv_bytes(res_), "catmap_pluies_retour.csv", "text/csv", key="rr_dl")
+        st.caption("Pluie cumulée en mm sur la durée indiquée (d1h = 1 heure … d168h = 7 jours). Sources : ERA5-Land (Copernicus / ECMWF) via Google Earth "
+                   "Engine (utilisation non commerciale au regard de l'abonnement). Vérifiez les conditions de réutilisation.")
 
 
 def _ruissellement_section():
@@ -3629,6 +3685,7 @@ def _ruissellement_section():
         if st.session_state.get("rs_diag"):
             _stretch(st.dataframe, pd.DataFrame(st.session_state["rs_diag"]), hide_index=True)
         st.caption("Le tableau n'affiche jamais la clé du compte de service.")
+    _rain_return_section(df, lat_c, lon_c, zone, name)
     if st.button("Estimer la susceptibilité", type="primary", key="rs_go"):
         ee_p, ee_a = _ee_credentials()
         bar = st.progress(0.0)
