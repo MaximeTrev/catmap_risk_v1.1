@@ -49,6 +49,7 @@ from catmap.references import refs_md
 from catmap import coastalhazard as coast
 from catmap import copernicus as cop
 from catmap import runoff as rs
+from catmap import rainfall as rf
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -3461,6 +3462,70 @@ def _select_help(label: str, help_text: str, options, left: bool = False, **kw):
     return st.selectbox(label, options, label_visibility="collapsed", **kw)
 
 
+def _rain_prep_section():
+    """Phase 2 du ruissellement, étape 1 : maxima annuels de pluie ERA5-Land exportés dans les assets Earth Engine (une seule fois)."""
+    with st.expander("Pluie ERA5-Land : préparation des données (une seule fois, avant les périodes de retour)"):
+        _help_line("Méthode, hypothèses et références",
+                   "**Étape 1** : pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 jour, 7 jours), maximum annuel de la pluie cumulée sur une fenêtre glissante "
+                   "d'un pas horaire, calculé dans Earth Engine à partir d'ERA5-Land horaire (≈ 11 km, terres émergées, bande total_precipitation_hourly) puis "
+                   f"exporté dans un asset par année ({rf.START_YEAR} à {rf.END_YEAR}). 1950 est écartée : la série commence le 1er janvier 1950 à 01 h. "
+                   "Une fenêtre démarrant en décembre peut finir en janvier : elle compte pour l'année de son départ. Valeurs stockées en dixièmes de mm.\n\n"
+                   "**Étapes suivantes** : moyenne des maxima sur la zone d'analyse (maille du point pour 1 à 5 km ; moyenne pondérée par la surface des mailles pour "
+                   "10 km et les bassins), ajustement d'une loi GEV sur les maxima annuels par moments L, périodes de retour.\n\n"
+                   "**Limites** : une réanalyse lisse et sous-estime les pluies extrêmes de courte durée (valeurs à lire comme des ordres de grandeur) ; la moyenne "
+                   "des maxima de mailles voisines surestime un peu le maximum de la pluie moyenne sur une grande zone ; série supposée stationnaire.\n\n"
+                   "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement ; l'export demande le rôle « Éditeur de ressources "
+                   "Earth Engine » sur le compte de service.\n\n" + refs_md("era5land", "era5", "gev", "gee"), wide=True, label_style="font-size:.875rem")
+        year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
+        if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
+            ee_p, ee_a = _ee_credentials()
+            with st.spinner("Calcul de contrôle dans Earth Engine (peut durer quelques minutes)…"):
+                st.session_state["rf_diag"] = rf.diagnose(ee_p, ee_a, year)
+        if st.session_state.get("rf_diag"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["rf_diag"]), hide_index=True)
+        c1, c2 = st.columns(2)
+        if c1.button("2. Préparer le dossier d'assets", key="rf_prep"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                st.session_state["rf_msg"] = "Dossier prêt : " + rf.prepare_folder(ee_p, ee_a)
+            except rf.TileError as e:
+                st.session_state["rf_msg"] = f"Échec : {e}"
+        ok = st.checkbox(f"Le test est concluant : lancer l'export de {rf.START_YEAR} à {rf.END_YEAR} ({rf.END_YEAR - rf.START_YEAR + 1} tâches)", key="rf_ok")
+        if c2.button("3. Lancer toutes les années", key="rf_all", disabled=not ok):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                rows = rf.submit_years(ee_p, ee_a, list(range(rf.START_YEAR, rf.END_YEAR + 1)))
+                n = sum(r["résultat"] == "soumis" for r in rows)
+                st.session_state["rf_msg"] = f"{n} tâche(s) soumise(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
+                bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
+                if bad:
+                    st.session_state["rf_msg"] += f" {len(bad)} échec(s) de soumission, par exemple : {bad[0]['détail']}"
+            except rf.TileError as e:
+                st.session_state["rf_msg"] = f"Échec : {e}"
+        d1, d2 = st.columns(2)
+        if d1.button("Suivre l'avancement", key="rf_status"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a)
+            except rf.TileError as e:
+                st.session_state["rf_msg"] = f"Échec : {e}"
+        if d2.button("Relancer les échecs", key="rf_retry"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                rows, _ = rf.status_table(ee_p, ee_a)
+                todo = rf.failed_years(rows) + [r["année"] for r in rows if r["état"] == "non lancé"]
+                sub = rf.submit_years(ee_p, ee_a, todo) if todo else []
+                st.session_state["rf_msg"] = f"{sum(r['résultat'] == 'soumis' for r in sub)} tâche(s) relancée(s) sur {len(todo)}."
+            except rf.TileError as e:
+                st.session_state["rf_msg"] = f"Échec : {e}"
+        if st.session_state.get("rf_msg"):
+            st.caption(st.session_state["rf_msg"])
+        if st.session_state.get("rf_stat"):
+            rows, count = st.session_state["rf_stat"]
+            st.caption(" ; ".join(f"{k} : {v}" for k, v in count.items()))
+            _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+
+
 def _ruissellement_section():
     st.subheader("Ruissellement : susceptibilité par point")
     st.markdown("Indice de **susceptibilité** au ruissellement pluvial de chaque point, croisant trois cartes de même poids : **production**, "
@@ -3489,6 +3554,7 @@ def _ruissellement_section():
                "**Conditions** : accès à Earth Engine en utilisation non commerciale au regard de l'abonnement du projet (revérification périodique "
                "demandée par Google).\n\n" + refs_md("irip", "irip_braud", "rubin", "twi", "merit", "worldcover", "zt1987", "gee"),
                wide=True, label_style="font-size:.875rem")
+    _rain_prep_section()
     df, lat_c, lon_c, name = _points_input("rs_")
     if df is None:
         return
