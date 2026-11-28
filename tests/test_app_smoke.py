@@ -809,6 +809,28 @@ class TestAppSmoke(unittest.TestCase):
         self.assertTrue([c for c in st.calls if c[0] == "warning"])          # jeu absent signalé
         self.assertTrue([c for c in st.calls if c[0] == "download"])
 
+    def test_rain_return_section_end_to_end(self):
+        from catmap import rainfall as rf
+
+        class Up:
+            name = "pts.csv"
+            def getvalue(self): return b"name;lat;long\nA;43,62;7,10\nB;40,0;-30,0\n"
+
+        def fake_estimate(df, lat_c, lon_c, zone, ee_p, ee_a, periods=None, on_progress=None, **k):
+            out = df.copy().reset_index(drop=True)
+            out[rf.col_rp(24, 100)] = [120.0, None]
+            out[rf.COL_STATUS] = ["ok", "hors terre ou hors couverture ERA5-Land (mer)"]
+            if on_progress:
+                on_progress(1, 1)
+            return out, {"points": 2, "invalides": 0, "pixels_uniques": 2, "lots": 1, "echecs": 0, "hors_terre": 1, "annees": 75, "periodes": periods,
+                         "zone": zone, "zones": 1}
+        app, st = self.load({"rs_csv_0": Up(), "button:Calculer les pluies de période de retour": True})
+        with mock.patch.object(rf, "estimate", side_effect=fake_estimate), mock.patch.object(app, "_ev_show_map"):
+            app._ruissellement_section()
+        self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
+        self.assertIn("rr_result", st.session_state)
+        self.assertTrue([c for c in st.calls if c[0] == "download"])
+
     def test_grele_tab_between_seisme_and_georisques(self):
         app, st = self.load({})
         app.page_risques_climatiques()
