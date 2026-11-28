@@ -123,8 +123,9 @@ def prepare_folder(ee_project: Optional[str], ee_account) -> str:
         else:
             ee.data.createAsset({"type": "FOLDER"}, path)
     except Exception as e:                                      # noqa: BLE001
-        raise TileError(f"création du dossier {path} impossible ({type(e).__name__}: {str(e)[:200]}). Contrôlez le rôle « Éditeur de ressources Earth Engine » "
-                        "du compte de service.") from e
+        raise TileError(f"création du dossier {path} impossible ({type(e).__name__}: {str(e)[:200]}). Soit la racine des assets du projet n'existe pas encore, soit le compte "
+                        "de service n'a pas le droit d'y créer un dossier : créez le dossier « " + FOLDER + " » depuis l'éditeur de code Earth Engine (onglet Assets), "
+                        "puis relancez.") from e
     return path
 
 
