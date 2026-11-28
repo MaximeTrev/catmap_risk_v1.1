@@ -74,7 +74,7 @@ class TestTasks(unittest.TestCase):
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             with self.assertRaises(rf.TileError) as cm:
                 rf.prepare_folder("p", {"x": 1})
-        self.assertIn("Éditeur de ressources", str(cm.exception))
+        self.assertIn("éditeur de code Earth Engine", str(cm.exception))
 
     def test_diagnose_auth_failure_without_secret(self):
         with mock.patch.object(rf.ch, "init_ee", side_effect=rf.TileError("initialisation Earth Engine impossible")):
