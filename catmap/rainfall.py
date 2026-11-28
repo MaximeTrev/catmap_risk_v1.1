@@ -253,3 +253,254 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
         hint = " Réduisez la taille de bloc et relancez." if "memory" in str(e).lower() else ""
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:260]}.{hint}"})
     return rows
+
+
+# ───────────────────────────── étape 2 : loi GEV et périodes de retour (Python pur, testable sans Earth Engine) ─────────────────────────────
+import math
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+
+RETURN_PERIODS = (2, 5, 10, 20, 50, 100)
+K_BOUNDS = (-0.5, 0.5)                         # bornes larges du paramètre de forme (convention de Hosking : k < 0 = queue lourde) ; valeur CatMap à valider
+MIN_YEARS = 30
+RISK = "pluie"
+_GAMMA = np.frompyfunc(math.gamma, 1, 1)
+EULER = 0.5772156649015329
+CHUNK_BASIN = 100
+CHUNK_WINDOW = 40
+WORKERS = 4
+
+
+def col_rp(n: int, T: int) -> str:
+    return f"{RISK}_d{n}h_RP{T}_mm"
+
+
+def col_param(n: int, p: str) -> str:
+    return f"{RISK}_d{n}h_gev_{p}"
+
+
+COL_YEARS, COL_ZONE, COL_ZONE_KM2, COL_STATUS = f"{RISK}_nb_annees", f"{RISK}_zone_id", f"{RISK}_zone_km2", f"{RISK}_statut"
+
+
+def lmoments(x: np.ndarray) -> tuple:
+    """Moments L l1, l2 et rapport t3 de chaque ligne de ``x`` (m lignes × n maxima annuels), par moments pondérés non biaisés (Hosking, 1990)."""
+    x = np.sort(np.asarray(x, float), axis=1)
+    n = x.shape[1]
+    j = np.arange(1, n + 1, dtype=float)
+    b0 = x.mean(axis=1)
+    b1 = (x * ((j - 1) / (n - 1))).sum(axis=1) / n
+    b2 = (x * ((j - 1) * (j - 2) / ((n - 1) * (n - 2)))).sum(axis=1) / n
+    l1, l2 = b0, 2 * b1 - b0
+    l3 = 6 * b2 - 6 * b1 + b0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t3 = np.where(l2 > 1e-12, l3 / l2, 0.0)
+    return l1, l2, t3
+
+
+def gev_fit(x: np.ndarray, k_bounds: tuple = K_BOUNDS) -> tuple:
+    """Paramètres GEV (position, échelle, forme k) par moments L (Hosking, Wallis et Wood, 1985), convention x(F) = ξ + α/k · (1 − (−ln F)^k). Série constante
+    (ex. zone sans pluie) : échelle nulle, position = valeur. Le paramètre de forme est borné à ``k_bounds`` (échelle et position recalculées)."""
+    l1, l2, t3 = lmoments(x)
+    t3 = np.clip(t3, -0.99, 0.99)
+    c = 2.0 / (3.0 + t3) - math.log(2) / math.log(3)
+    k = np.clip(7.8590 * c + 2.9554 * c ** 2, *k_bounds)
+    small = np.abs(k) < 1e-6
+    ks = np.where(small, 1.0, k)
+    g = _GAMMA(1.0 + ks).astype(float)
+    alpha = np.where(small, l2 / math.log(2), l2 * ks / ((1 - 2.0 ** (-ks)) * g))
+    loc = np.where(small, l1 - EULER * alpha, l1 + alpha * (g - 1.0) / ks)
+    flat = l2 <= 1e-12
+    alpha = np.where(flat, 0.0, alpha)
+    loc = np.where(flat, l1, loc)
+    return loc, alpha, np.where(flat, 0.0, k)
+
+
+def return_level(loc, scale, k, T: float):
+    """Niveau de retour de période T (années) : x = ξ + α/k · (1 − (−ln(1 − 1/T))^k) ; Gumbel si k ≈ 0."""
+    y = -math.log(1.0 - 1.0 / float(T))
+    loc, scale, k = np.asarray(loc, float), np.asarray(scale, float), np.asarray(k, float)
+    small = np.abs(k) < 1e-6
+    ks = np.where(small, 1.0, k)
+    return np.where(small, loc - scale * math.log(y), loc + scale / ks * (1.0 - y ** ks))
+
+
+def fit_table(maxima: np.ndarray, periods=RETURN_PERIODS) -> dict:
+    """``maxima`` : (m zones, 5 durées, n années) en mm. Renvoie {nom de colonne: vecteur de m valeurs}. Les niveaux de retour sont rendus non décroissants avec la
+    durée (une pluie sur 3 h ne peut être inférieure à la pluie sur 1 h)."""
+    m = maxima.shape[0]
+    out, levels = {}, {T: [] for T in periods}
+    for d, n in enumerate(DURATIONS_H):
+        loc, sc, k = gev_fit(maxima[:, d, :])
+        for p, v in (("position", loc), ("echelle", sc), ("forme", k)):
+            out[col_param(n, p)] = v
+        for T in periods:
+            levels[T].append(np.maximum(return_level(loc, sc, k, T), 0.0))
+    for T in periods:
+        acc = np.maximum.accumulate(np.vstack(levels[T]), axis=0)
+        for d, n in enumerate(DURATIONS_H):
+            out[col_rp(n, T)] = acc[d]
+    return out
+
+
+# ───────────────────────────── lecture dans Earth Engine ─────────────────────────────
+_ZONE_CACHE: dict = {}
+
+
+def available_years(ee, project: str) -> list:
+    """Années dont l'asset d'export existe dans le dossier du projet."""
+    years, token = [], None
+    while True:
+        params = {"parent": asset_folder(project), "pageSize": 1000}
+        if token:
+            params["pageToken"] = token
+        res = ee.data.listAssets(params)
+        for a in res.get("assets", []):
+            mt = re.search(r"era5land_pmax_(\d{4})$", a.get("id") or a.get("name") or "")
+            if mt:
+                years.append(int(mt.group(1)))
+        token = res.get("nextPageToken")
+        if not token:
+            return sorted(set(years))
+
+
+def maxima_image(ee, project: str, years: list):
+    """Image à ``5 × len(years)`` bandes ``d<durée>h_<année>`` (dixièmes de mm)."""
+    return ee.Image.cat([ee.Image(asset_path(project, y)).select(BANDS, [f"{b}_{y}" for b in BANDS]) for y in years])
+
+
+def _to_matrix(props: dict, years: list) -> Optional[np.ndarray]:
+    """(5, n années) en mm à partir des propriétés d'une zone ; ``None`` si la zone n'a aucune valeur (mer)."""
+    mat = np.full((len(BANDS), len(years)), np.nan)
+    for d, b in enumerate(BANDS):
+        for i, y in enumerate(years):
+            v = props.get(f"{b}_{y}")
+            if v is not None:
+                mat[d, i] = float(v) / STORE_FACTOR
+    return None if np.isnan(mat).any() else mat
+
+
+def _process_batch(ee, img, basins, zone: dict, pts: list, years: list) -> dict:
+    """{clé du point: (matrice 5 × années ou None, identifiant de zone, surface km²)}. Zone = disque (moyenne pondérée des mailles) ou bassin HydroBASINS."""
+    from . import runoff as rs
+    mean = ee.Reducer.mean()
+    out: dict = {}
+    if zone["kind"] == "window":
+        feats = [ee.Feature(ee.Geometry.Point([lo, la]).buffer(zone["radius_km"] * 1000.0), {"k": int(k)}) for k, lo, la in pts]
+        res = img.reduceRegions(collection=ee.FeatureCollection(feats), reducer=mean, scale=SCALE_M, tileScale=4).getInfo()
+        area = math.pi * zone["radius_km"] ** 2
+        got = {int(f["properties"]["k"]): f["properties"] for f in res.get("features", [])}
+        for k, _, _ in pts:
+            out[int(k)] = (_to_matrix(got.get(int(k), {}), years), int(k), area)
+        return out
+    ids = rs._basin_ids(ee, basins, pts)
+    ckey = (zone["level"], tuple(years))
+    todo = sorted({h for h, _ in ids.values() if h >= 0 and (ckey, h) not in _ZONE_CACHE})
+    if todo:
+        fc = basins.filter(ee.Filter.inList("HYBAS_ID", todo))
+        res = img.reduceRegions(collection=fc, reducer=mean, scale=SCALE_M, tileScale=8).getInfo()
+        for f in res.get("features", []):
+            pr = f["properties"]
+            _ZONE_CACHE[(ckey, int(pr["HYBAS_ID"]))] = _to_matrix(pr, years)
+        for h in todo:
+            _ZONE_CACHE.setdefault((ckey, h), None)
+    for k, _, _ in pts:
+        h, km2 = ids.get(int(k), (-1, 0.0))
+        out[int(k)] = (_ZONE_CACHE.get((ckey, h)) if h >= 0 else None, h, km2)
+    return out
+
+
+def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, zone: Optional[dict] = None, ee_project: Optional[str] = None, ee_account=None,
+             periods=RETURN_PERIODS, on_progress: Optional[Callable[[int, int], None]] = None, chunk: Optional[int] = None,
+             workers: int = WORKERS) -> tuple[pd.DataFrame, dict]:
+    """Pluies de période de retour par point : maxima annuels moyennés sur la zone (disque ou bassin HydroBASINS), puis GEV par moments L pour chaque durée."""
+    zone = zone or {"kind": "basin", "level": 11}
+    if zone.get("kind") == "basin":
+        if int(zone.get("level", 0)) not in range(1, 13):
+            raise ValueError("niveau de bassin invalide (1 à 12).")
+    elif zone.get("kind") == "window":
+        if not 0 < float(zone.get("radius_km", 0)) <= 20:
+            raise ValueError("rayon de fenêtre locale invalide (0 à 20 km).")
+    else:
+        raise ValueError("zone inconnue : 'basin' ou 'window' attendu.")
+    periods = tuple(int(t) for t in periods)
+    if not periods or min(periods) <= 1:
+        raise ValueError("périodes de retour invalides (supérieures à 1 an).")
+    from . import runoff as rs
+    out = df.copy().reset_index(drop=True)
+    lat = pd.to_numeric(out[lat_col], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(out[lon_col], errors="coerce").to_numpy(float)
+    valid = np.isfinite(lat) & np.isfinite(lon) & (abs(lat) <= 90) & (abs(lon) <= 180)
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    project = ee_project or ch.parse_account(ee_account).get("project_id")
+    years = available_years(ee, project)
+    if len(years) < MIN_YEARS:
+        raise TileError(f"seulement {len(years)} année(s) exportée(s) dans {asset_folder(project)} (minimum {MIN_YEARS}) : terminez l'export (« Suivre l'avancement »).")
+    img = maxima_image(ee, project, years)
+    basins = ee.FeatureCollection(rs.BASINS_ASSET.format(level=int(zone["level"]))) if zone["kind"] == "basin" else None
+    size = chunk or (CHUNK_BASIN if zone["kind"] == "basin" else CHUNK_WINDOW)
+    keys: dict = {}
+    for i in np.nonzero(valid)[0]:
+        keys.setdefault((round(float(lat[i]), 4), round(float(lon[i]), 4)), []).append(int(i))
+    uniq = list(keys)
+    batches = [[(j, uniq[j][1], uniq[j][0]) for j in range(a, min(len(uniq), a + size))] for a in range(0, len(uniq), size)]
+    results: dict = {}
+    failed: dict = {}
+    done = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futs = {pool.submit(_process_batch, ee, img, basins, zone, b, years): b for b in batches}
+        for fu in as_completed(futs):
+            b = futs[fu]
+            try:
+                results.update(fu.result())
+            except Exception as e:                              # noqa: BLE001
+                for k, _, _ in b:
+                    failed[k] = f"{type(e).__name__}: {str(e)[:160]}"
+            done += 1
+            if on_progress:
+                on_progress(done, len(batches))
+    n = len(out)
+    status = ["ok"] * n
+    rows, mats = [], []
+    n_sea = 0
+    for j, (key, idxs) in enumerate(keys.items()):
+        if j in failed:
+            for i in idxs:
+                status[i] = "échec Earth Engine : " + failed[j]
+            continue
+        mat, zid, zkm2 = results.get(j, (None, -1, 0.0))
+        if mat is None:
+            n_sea += len(idxs)
+            for i in idxs:
+                status[i] = "hors terre ou hors couverture ERA5-Land (mer)"
+            continue
+        rows.append((idxs, zid, zkm2))
+        mats.append(mat)
+    cols: dict = {}
+    if mats:
+        fit = fit_table(np.stack(mats), periods)
+        names = list(fit)
+        for name in names:
+            cols[name] = [None] * n
+        cols[COL_ZONE], cols[COL_ZONE_KM2], cols[COL_YEARS] = [None] * n, [None] * n, [None] * n
+        for r, (idxs, zid, zkm2) in enumerate(rows):
+            for i in idxs:
+                for name in names:
+                    cols[name][i] = float(fit[name][r])
+                cols[COL_ZONE][i], cols[COL_ZONE_KM2][i], cols[COL_YEARS][i] = zid, round(float(zkm2), 2), len(years)
+    else:
+        for name in [col_rp(d, T) for T in periods for d in DURATIONS_H] + [COL_ZONE, COL_ZONE_KM2, COL_YEARS]:
+            cols[name] = [None] * n
+    for i in range(n):
+        if not valid[i]:
+            status[i] = "coordonnées invalides"
+    for c, v in cols.items():
+        out[c] = v
+    out[COL_STATUS] = status
+    summary = {"points": n, "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "lots": len(batches), "echecs": len(failed), "hors_terre": n_sea,
+               "annees": len(years), "periodes": list(periods), "zone": dict(zone), "zones": len({(r[1]) for r in rows})}
+    return out, summary
