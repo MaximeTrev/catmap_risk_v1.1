@@ -4,8 +4,9 @@ Pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 j, 7 j), maximum annuel de
 Earth Engine à partir d'ERA5-Land horaire (``ECMWF/ERA5_LAND/HOURLY``, bande ``total_precipitation_hourly``, en m, maille d'environ 11 km, terres émergées) et
 exporté dans un asset par année (``projects/<projet>/assets/catmap/era5land_pmax_<année>``), en dixièmes de mm (entier 16 bits).
 
-Calcul exact par blocs de ``BLOCK_H`` heures (cumul par tableau, différence des cumuls décalés), chaque bloc débordant de ``MAX_H - 1`` heures sur le suivant :
-une fenêtre démarrant dans l'année est comptée même si elle finit en janvier suivant. Les blocs limitent la taille des tableaux par pixel (mémoire).
+Calcul exact par blocs de ``BLOCK_H`` heures, sans tableau par pixel (qui dépassait la mémoire d'Earth Engine) : sommes glissantes mises à jour heure par heure
+(``iterate``) avec une file des ``MAX_H`` dernières heures ; la fenêtre compte pour l'année où elle SE TERMINE (les 168 h précédentes, éventuellement de
+l'année d'avant, amorcent le calcul).
 
 Étapes suivantes (non incluses ici) : moyenne pondérée des maxima sur la zone (bassin ou fenêtre), ajustement GEV par moments L en Python, périodes de retour.
 NON testé en réel depuis l'environnement de développement (réseau bloqué) : ``diagnose`` valide les bandes, les unités, le masque océan et la cohérence du calcul par blocs
@@ -25,8 +26,8 @@ BAND = "total_precipitation_hourly"          # mètres d'eau par heure
 DURATIONS_H = (1, 3, 6, 24, 168)
 BANDS = [f"d{n}h" for n in DURATIONS_H]
 MAX_H = max(DURATIONS_H)
-BLOCK_H = 48                                   # heures de départ de fenêtre par bloc (réglable : plus petit = moins de mémoire, plus de blocs)
-BLOCK_CHOICES = (24, 48, 120, 240)
+BLOCK_H = 480                                  # heures parcourues par bloc (réglable : plus petit = tâches plus courtes, plus de blocs)
+BLOCK_CHOICES = (120, 240, 480, 744)
 TILE_SCALE = 16                                # diagnostic : tuiles d'agrégation réduites (mémoire)
 START_YEAR = 1951                              # la série ERA5-Land débute le 1950-01-01 à 01 h : 1950 est incomplète
 END_YEAR = 2025
@@ -56,18 +57,33 @@ def block_plan(year: int, block_h: int = BLOCK_H) -> list:
     return [(t0 + timedelta(hours=off), min(block_h, n - off)) for off in range(0, n, block_h)]
 
 
-def _block_max(ee, t0: datetime, starts: int) -> dict:
-    """Maximum, sur les ``starts`` heures de départ du bloc, de la pluie cumulée sur chaque durée (m) : {durée: image}."""
-    end = t0 + timedelta(hours=starts + MAX_H - 1)
-    coll = ee.ImageCollection(ERA5L).filterDate(t0.strftime("%Y-%m-%dT%H:%M:%S"), end.strftime("%Y-%m-%dT%H:%M:%S")) \
-        .select(BAND).sort("system:time_start")
-    arr = coll.toArray().arrayProject([0])
-    cum = ee.Image(ee.Array([0.0])).arrayCat(arr.arrayAccum(0, ee.Reducer.sum()), 0)       # cum[i] = somme des i premières heures
-    out = {}
+def _block_max(ee, t0: datetime, steps: int) -> dict:
+    """Maximum, sur les ``steps`` heures du bloc, de la pluie cumulée (m) sur chaque durée, fenêtre identifiée par son heure de FIN : {durée: image}.
+
+    Sans tableau par pixel (mémoire) : on parcourt les heures du bloc en tenant à jour une file des ``MAX_H`` dernières heures et une somme glissante par durée
+    (somme += heure entrante − heure sortante) ; les ``MAX_H`` heures précédant le bloc amorcent la file, donc toutes les fenêtres sont complètes."""
+    fmt = "%Y-%m-%dT%H:%M:%S"
+    base = ee.ImageCollection(ERA5L).select(BAND).sort("system:time_start")
+    prev = base.filterDate((t0 - timedelta(hours=MAX_H)).strftime(fmt), t0.strftime(fmt)).toList(MAX_H)
+    main = base.filterDate(t0.strftime(fmt), (t0 + timedelta(hours=steps)).strftime(fmt))
+    init = {"dq": prev}
     for n in DURATIONS_H:
-        roll = cum.arraySlice(0, n, n + starts).subtract(cum.arraySlice(0, 0, starts))     # somme des n heures démarrant à chaque heure du bloc
-        out[n] = roll.arrayReduce(ee.Reducer.max(), [0]).arrayGet([0])
-    return out
+        s0 = ee.ImageCollection.fromImages(prev.slice(MAX_H - n)).sum()
+        init[f"s{n}"] = s0
+        init[f"m{n}"] = s0.multiply(0.0)
+
+    def step(img, state):
+        state = ee.Dictionary(state)
+        x = ee.Image(img)
+        dq = ee.List(state.get("dq"))
+        new = {"dq": dq.slice(1).add(x)}
+        for n in DURATIONS_H:
+            s = ee.Image(state.get(f"s{n}")).add(x).subtract(ee.Image(dq.get(MAX_H - n)))
+            new[f"s{n}"] = s
+            new[f"m{n}"] = ee.Image(state.get(f"m{n}")).max(s)
+        return ee.Dictionary(new)
+    final = ee.Dictionary(main.iterate(step, ee.Dictionary(init)))
+    return {n: ee.Image(final.get(f"m{n}")) for n in DURATIONS_H}
 
 
 def annual_max_mm(ee, year: int, block_h: int = BLOCK_H):
@@ -207,7 +223,7 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
                      "détail": f"{n_img} images pour {hours_in_year(year)} heures attendues"})
         plan = block_plan(year, block_h)
         rows.append({"étape": "Plan de blocs", "résultat": "OK" if sum(s for _, s in plan) == hours_in_year(year) else "ÉCHEC",
-                     "détail": f"{len(plan)} blocs de {block_h} h de départ de fenêtre, débordement {MAX_H - 1} h"})
+                     "détail": f"{len(plan)} blocs de {block_h} h, amorçage {MAX_H} h"})
         t_start = time.time()
         img = annual_max_mm(ee, year, block_h)
         ref = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").select(BAND).max().multiply(1000.0).rename("ref1h")
@@ -233,6 +249,6 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
     except TileError as e:
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": str(e)})
     except Exception as e:                                      # noqa: BLE001
-        hint = " Réduisez la taille de bloc (24 h) et relancez." if "memory" in str(e).lower() else ""
+        hint = " Réduisez la taille de bloc et relancez." if "memory" in str(e).lower() else ""
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:260]}.{hint}"})
     return rows
