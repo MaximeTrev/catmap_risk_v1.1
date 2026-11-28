@@ -3477,10 +3477,12 @@ def _rain_prep_section():
                    "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement ; l'export demande le rôle « Éditeur de ressources "
                    "Earth Engine » sur le compte de service.\n\n" + refs_md("era5land", "era5", "gev", "gee"), wide=True, label_style="font-size:.875rem")
         year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
+        block = int(st.selectbox("Taille de bloc de calcul (heures)", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block",
+                                 help="Plus petit = moins de mémoire par tâche Earth Engine, mais plus de blocs (calcul plus long). Le même réglage sert au test et à l'export."))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Calcul de contrôle dans Earth Engine (peut durer quelques minutes)…"):
-                st.session_state["rf_diag"] = rf.diagnose(ee_p, ee_a, year)
+                st.session_state["rf_diag"] = rf.diagnose(ee_p, ee_a, year, block)
         if st.session_state.get("rf_diag"):
             _stretch(st.dataframe, pd.DataFrame(st.session_state["rf_diag"]), hide_index=True)
         c1, c2 = st.columns(2)
@@ -3494,7 +3496,7 @@ def _rain_prep_section():
         if c2.button("3. Lancer toutes les années", key="rf_all", disabled=not ok):
             ee_p, ee_a = _ee_credentials()
             try:
-                rows = rf.submit_years(ee_p, ee_a, list(range(rf.START_YEAR, rf.END_YEAR + 1)))
+                rows = rf.submit_years(ee_p, ee_a, list(range(rf.START_YEAR, rf.END_YEAR + 1)), block)
                 n = sum(r["résultat"] == "soumis" for r in rows)
                 st.session_state["rf_msg"] = f"{n} tâche(s) soumise(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
                 bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
@@ -3514,7 +3516,7 @@ def _rain_prep_section():
             try:
                 rows, _ = rf.status_table(ee_p, ee_a)
                 todo = rf.failed_years(rows) + [r["année"] for r in rows if r["état"] == "non lancé"]
-                sub = rf.submit_years(ee_p, ee_a, todo) if todo else []
+                sub = rf.submit_years(ee_p, ee_a, todo, block) if todo else []
                 st.session_state["rf_msg"] = f"{sum(r['résultat'] == 'soumis' for r in sub)} tâche(s) relancée(s) sur {len(todo)}."
             except rf.TileError as e:
                 st.session_state["rf_msg"] = f"Échec : {e}"
