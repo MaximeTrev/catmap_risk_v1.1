@@ -25,7 +25,9 @@ BAND = "total_precipitation_hourly"          # mètres d'eau par heure
 DURATIONS_H = (1, 3, 6, 24, 168)
 BANDS = [f"d{n}h" for n in DURATIONS_H]
 MAX_H = max(DURATIONS_H)
-BLOCK_H = 240                                  # heures de départ de fenêtre par bloc (10 jours)
+BLOCK_H = 48                                   # heures de départ de fenêtre par bloc (réglable : plus petit = moins de mémoire, plus de blocs)
+BLOCK_CHOICES = (24, 48, 120, 240)
+TILE_SCALE = 16                                # diagnostic : tuiles d'agrégation réduites (mémoire)
 START_YEAR = 1951                              # la série ERA5-Land débute le 1950-01-01 à 01 h : 1950 est incomplète
 END_YEAR = 2025
 SCALE_M = 11132
@@ -210,7 +212,7 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
         img = annual_max_mm(ee, year, block_h)
         ref = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").select(BAND).max().multiply(1000.0).rename("ref1h")
         fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point(list(c)), {"nom": n}) for n, c in PLACES.items()])
-        res = img.addBands(ref).reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M).getInfo()
+        res = img.addBands(ref).reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M, tileScale=TILE_SCALE).getInfo()
         dt = time.time() - t_start
         rows.append({"étape": "Calcul par blocs (6 lieux)", "résultat": "OK", "détail": f"{dt:.0f} s pour une année et 6 points (le calcul global est une tâche d'export)"})
         for f in res.get("features", []):
@@ -231,5 +233,6 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
     except TileError as e:
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": str(e)})
     except Exception as e:                                      # noqa: BLE001
-        rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:260]}"})
+        hint = " Réduisez la taille de bloc (24 h) et relancez." if "memory" in str(e).lower() else ""
+        rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:260]}.{hint}"})
     return rows
