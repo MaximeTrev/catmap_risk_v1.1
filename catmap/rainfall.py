@@ -27,7 +27,7 @@ DURATIONS_H = (1, 3, 6, 24, 168)
 BANDS = [f"d{n}h" for n in DURATIONS_H]
 MAX_H = max(DURATIONS_H)
 BLOCK_H = 480                                  # heures parcourues par bloc (réglable : plus petit = tâches plus courtes, plus de blocs)
-BLOCK_CHOICES = (120, 240, 480, 744)
+BLOCK_CHOICES = (24, 48, 120, 240, 480, 744)
 TILE_SCALE = 16                                # diagnostic : tuiles d'agrégation réduites (mémoire)
 START_YEAR = 1951                              # la série ERA5-Land débute le 1950-01-01 à 01 h : 1950 est incomplète
 END_YEAR = 2025
