@@ -91,6 +91,16 @@ class TestTasks(unittest.TestCase):
         few = names_for(2005, 120, range(5))                          # quelques parties seulement : on repart à la taille choisie
         self.assertEqual(rf.effective_block(2005, 744, rf._progress(few, {})), 744)
 
+    def test_force_block_ignores_started_sizes(self):
+        n120 = len(rf.block_plan(2002, 120))
+        names = names_for(2002, 120, range(n120 - 1))
+        ee = self._ee()
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, names):
+            rf.submit_years("p", {"x": 1}, [2002], 744, workers=1, force_block=True)
+        descs = [c.kwargs["description"] for c in ee.batch.Export.image.toAsset.call_args_list]
+        self.assertEqual(len(descs), len(rf.block_plan(2002, 744)))
+        self.assertTrue(all(d.endswith("_b744") for d in descs))
+
     def test_other_block_size_does_not_collide(self):
         names = names_for(2002, 120, range(len(rf.block_plan(2002, 120))))
         self.assertIsNone(rf.complete_block(names_for(2002, 480, [0, 1]), 2002))
