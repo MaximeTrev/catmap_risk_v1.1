@@ -28,8 +28,8 @@ class TestPlan(unittest.TestCase):
 
 
 class FakeTask:
-    def __init__(self, d, state, ts=1, err=""):
-        self._s = {"description": d, "state": state, "creation_timestamp_ms": ts, "error_message": err}
+    def __init__(self, d, state, ts=1, err="", tid="T1"):
+        self._s = {"description": d, "state": state, "creation_timestamp_ms": ts, "error_message": err, "id": tid}
 
     def status(self):
         return self._s
@@ -47,25 +47,45 @@ class TestTasks(unittest.TestCase):
         return ee
 
     def test_submit_skips_existing_and_active(self):
-        ee = self._ee(existing={rf.asset_path("p", 2001)}, tasks=[FakeTask("catmap_pmax_2002", "RUNNING")])
+        ee = self._ee(existing={rf.asset_path("p", 2001)}, tasks=[FakeTask("catmap_pmax_2002_b120", "RUNNING")])
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), \
                 mock.patch.object(rf, "annual_max_mm", return_value=mock.MagicMock()), mock.patch.object(rf, "prepare_folder", return_value="x"):
-            rows = rf.submit_years("p", {"x": 1}, [2001, 2002, 2003])
+            rows = rf.submit_years("p", {"x": 1}, [2001, 2002, 2003], 120)
         self.assertEqual([r["résultat"] for r in rows], ["déjà exporté", "déjà en cours", "soumis"])
         self.assertEqual(ee.batch.Export.image.toAsset.call_count, 1)
+        self.assertIn("catmap_pmax_2003_b120", ee.batch.Export.image.toAsset.call_args.kwargs["description"])
+
+    def test_active_task_of_other_block_is_replaced(self):
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b480", "READY", tid="OLD"), FakeTask("catmap_pmax_2003", "RUNNING", tid="OLD2")])
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), \
+                mock.patch.object(rf, "annual_max_mm", return_value=mock.MagicMock()), mock.patch.object(rf, "prepare_folder", return_value="x"):
+            rows = rf.submit_years("p", {"x": 1}, [2002, 2003], 120)
+        self.assertEqual([r["résultat"] for r in rows], ["soumis", "soumis"])
+        self.assertEqual([c.args[0] for c in ee.data.cancelTask.call_args_list], ["OLD", "OLD2"])
+        self.assertIn("remplace", rows[0]["détail"])
+
+    def test_cancel_active_only_cancels_active_catmap_tasks(self):
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_b120", "FAILED", tid="B"),
+                             FakeTask("autre", "RUNNING", tid="C")])
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
+            n = rf.cancel_active("p", {"x": 1})
+        self.assertEqual(n, 1)
+        ee.data.cancelTask.assert_called_once_with("A")
 
     def test_status_and_failed(self):
         ee = self._ee(existing={rf.asset_path("p", 2001)},
-                      tasks=[FakeTask("catmap_pmax_2002", "FAILED", err="mémoire"), FakeTask("catmap_pmax_2003", "READY"),
+                      tasks=[FakeTask("catmap_pmax_2002_b480", "FAILED", err="mémoire"), FakeTask("catmap_pmax_2003_b120", "READY"),
                              FakeTask("autre", "RUNNING")])
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             rows, count = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004])
         self.assertEqual([r["état"] for r in rows], ["terminé", "ÉCHEC", "en attente", "non lancé"])
         self.assertEqual(rf.failed_years(rows), [2002])
+        self.assertEqual(rows[1]["bloc"], "bloc 480 h")
+        self.assertEqual(rows[2]["bloc"], "bloc 120 h")
         self.assertEqual(count["terminé"], 1)
 
     def test_latest_task_wins(self):
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002", "FAILED", ts=1), FakeTask("catmap_pmax_2002", "RUNNING", ts=2)])
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b480", "FAILED", ts=1), FakeTask("catmap_pmax_2002_b120", "RUNNING", ts=2)])
         self.assertEqual(rf._tasks_by_desc(ee)["catmap_pmax_2002"][0], "RUNNING")
 
     def test_prepare_folder_error_has_hint(self):
