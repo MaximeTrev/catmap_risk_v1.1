@@ -8,6 +8,9 @@ Calcul exact par blocs de ``BLOCK_H`` heures, sans tableau par pixel (qui dépas
 (``iterate``) avec une file des ``MAX_H`` dernières heures ; la fenêtre compte pour l'année où elle SE TERMINE (les 168 h précédentes, éventuellement de
 l'année d'avant, amorcent le calcul).
 
+Export : une tâche par bloc (asset « partie » ``era5land_pmax_<année>_b<bloc>_p<k>``) car un graphe d'année entière dépasse la mémoire d'Earth Engine, puis une tâche
+d'assemblage par année (maximum des parties) vers l'asset annuel.
+
 Étapes suivantes (non incluses ici) : moyenne pondérée des maxima sur la zone (bassin ou fenêtre), ajustement GEV par moments L en Python, périodes de retour.
 NON testé en réel depuis l'environnement de développement (réseau bloqué) : ``diagnose`` valide les bandes, les unités, le masque océan et la cohérence du calcul par blocs
 sur quelques lieux avant tout export global.
@@ -16,8 +19,9 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Callable, Optional
 
 from . import coastalhazard as ch
 
@@ -88,13 +92,19 @@ def _block_max(ee, t0: datetime, steps: int) -> dict:
 
 
 def annual_max_mm(ee, year: int, block_h: int = BLOCK_H):
-    """Image à 5 bandes (``d1h`` … ``d168h``) : maximum annuel de pluie cumulée, en mm."""
+    """Image à 5 bandes (``d1h`` … ``d168h``) : maximum annuel de pluie cumulée, en mm, calculé en UN seul graphe (utile pour de petites zones ; l'export global passe
+    par ``part_max_mm`` : une tâche par bloc, car un graphe d'année entière dépasse la mémoire d'Earth Engine)."""
     per = {n: [] for n in DURATIONS_H}
-    for t0, starts in block_plan(year, block_h):
-        for n, im in _block_max(ee, t0, starts).items():
+    for t0, steps in block_plan(year, block_h):
+        for n, im in _block_max(ee, t0, steps).items():
             per[n].append(im)
-    bands = [ee.ImageCollection.fromImages(per[n]).max().multiply(1000.0).rename(f"d{n}h") for n in DURATIONS_H]
-    return ee.Image.cat(bands)
+    return ee.Image.cat([ee.ImageCollection.fromImages(per[n]).max().multiply(1000.0).rename(f"d{n}h") for n in DURATIONS_H])
+
+
+def part_max_mm(ee, t0: datetime, steps: int):
+    """Image à 5 bandes (mm) : maximum, sur UN bloc de ``steps`` heures (fin de fenêtre dans le bloc), de la pluie cumulée sur chaque durée."""
+    res = _block_max(ee, t0, steps)
+    return ee.Image.cat([res[n].multiply(1000.0).rename(f"d{n}h") for n in DURATIONS_H])
 
 
 def to_store(img):
@@ -104,6 +114,14 @@ def to_store(img):
 
 def from_store(x: Optional[float]) -> Optional[float]:
     return None if x is None else float(x) / STORE_FACTOR
+
+
+def part_name(year: int, k: int, block_h: int) -> str:
+    return f"era5land_pmax_{int(year)}_b{int(block_h)}_p{int(k):03d}"
+
+
+def part_path(project: str, year: int, k: int, block_h: int) -> str:
+    return f"{asset_folder(project)}/{part_name(year, k, block_h)}"
 
 
 # ───────────────────────────── export et suivi des tâches ─────────────────────────────
@@ -130,29 +148,38 @@ def prepare_folder(ee_project: Optional[str], ee_account) -> str:
     return path
 
 
-def _asset_exists(ee, path: str) -> bool:
-    try:
-        ee.data.getAsset(path)
-        return True
-    except Exception:                                           # noqa: BLE001
-        return False
+def _asset_names(ee, project: str) -> set:
+    """Noms (dernier segment) de tous les assets du dossier CatMap : un seul appel paginé au lieu d'un appel par asset."""
+    names, token = set(), None
+    while True:
+        params = {"parent": asset_folder(project), "pageSize": 1000}
+        if token:
+            params["pageToken"] = token
+        res = ee.data.listAssets(params)
+        for a in res.get("assets", []):
+            names.add((a.get("id") or a.get("name") or "").rsplit("/", 1)[-1])
+        token = res.get("nextPageToken")
+        if not token:
+            return names
 
 
-_DESC_RE = re.compile(r"^catmap_pmax_(\d{4})(?:_b(\d+))?$")
+_DESC_RE = re.compile(r"^catmap_pmax_(\d{4})(?:_(merge)|_p(\d+))?(?:_b(\d+))?$")
 
 
 def _tasks_by_desc(ee) -> dict:
-    """{description de base (année) : (état, date de création, message d'erreur, taille de bloc ou None, identifiant)} de la tâche la plus récente de l'année."""
+    """{(année, partie ou 'merge' ou None, bloc ou None) : (état, date de création, message d'erreur, bloc, identifiant)} : tâche la plus récente de chaque clé."""
     out = {}
     for t in ee.batch.Task.list():
         st = t.status() if callable(getattr(t, "status", None)) else {}
         mt = _DESC_RE.match(st.get("description") or "")
         if not mt:
             continue
-        key = DESC.format(year=int(mt.group(1)))
+        part = "merge" if mt.group(2) else (int(mt.group(3)) if mt.group(3) is not None else None)
+        block = int(mt.group(4)) if mt.group(4) else None
+        key = (int(mt.group(1)), part, block)
         ts = st.get("creation_timestamp_ms", 0)
         if key not in out or ts >= out[key][1]:
-            out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), int(mt.group(2)) if mt.group(2) else None, st.get("id") or getattr(t, "id", None))
+            out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), block, st.get("id") or getattr(t, "id", None))
     return out
 
 
@@ -165,75 +192,150 @@ def _cancel(ee, task_id) -> bool:
 
 
 def cancel_active(ee_project: Optional[str], ee_account) -> int:
-    """Annule toutes les tâches CatMap en attente ou en cours ; renvoie leur nombre."""
+    """Annule toutes les tâches CatMap en attente ou en cours (y compris celles d'anciennes versions) ; renvoie leur nombre."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     return sum(1 for v in _tasks_by_desc(ee).values() if v[0] in ACTIVE and v[4] and _cancel(ee, v[4]))
 
 
-def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H) -> list:
-    """Soumet une tâche d'export par année (sauf asset déjà présent ou tâche déjà active avec la même taille de bloc). Une tâche active d'une autre taille de bloc
-    (ou d'une ancienne version) est annulée puis remplacée. Les tâches tournent sur les serveurs Earth Engine, application fermée."""
+def _export_kwargs(ee):
+    proj = ee.ImageCollection(ERA5L).first().select(BAND).projection().getInfo()
+    return dict(region=ee.Geometry.Rectangle([-180, -90, 180, 90], None, False), crs=proj["crs"], crsTransform=proj["transform"], maxPixels=int(1e13),
+                pyramidingPolicy={".default": "mean"})
+
+
+def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H, on_progress: Optional[Callable[[int, int], None]] = None,
+                 workers: int = 4) -> list:
+    """Soumet, pour chaque année non terminée, une tâche d'export PAR BLOC de ``block_h`` heures (assets « parties »), sauf partie déjà exportée ou tâche déjà active
+    de même taille de bloc. Les parties d'une année sont ensuite assemblées par ``submit_merges``. Les tâches tournent sur les serveurs Earth Engine, application fermée.
+    Une ligne par année : {année, résultat, n (tâches soumises), détail}."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     project = ee_project or ch.parse_account(ee_account).get("project_id")
     prepare_folder(ee_project, ee_account)
-    proj = ee.ImageCollection(ERA5L).first().select(BAND).projection().getInfo()
-    region = ee.Geometry.Rectangle([-180, -90, 180, 90], None, False)
+    kw = _export_kwargs(ee)
+    names = _asset_names(ee, project)
+    known = _tasks_by_desc(ee)
+    jobs, rows = [], {}
+    for y in years:
+        rows[y] = {"année": y, "résultat": "déjà exporté", "n": 0, "détail": "", "_skipped": 0}
+        if f"era5land_pmax_{y}" in names:
+            continue
+        rows[y]["résultat"] = "déjà en cours"
+        for k, (t0, steps) in enumerate(block_plan(y, block_h)):
+            prev = known.get((y, k, int(block_h)))
+            if part_name(y, k, block_h) in names or (prev and prev[0] in ACTIVE):
+                rows[y]["_skipped"] += 1
+                continue
+            jobs.append((y, k, t0, steps))
+
+    def run(job):
+        y, k, t0, steps = job
+        try:
+            img = to_store(part_max_mm(ee, t0, steps))
+            ee.batch.Export.image.toAsset(image=img, description=f"catmap_pmax_{y}_p{k:03d}_b{int(block_h)}", assetId=part_path(project, y, k, block_h), **kw).start()
+            return y, True, ""
+        except Exception as e:                                  # noqa: BLE001
+            return y, False, f"{type(e).__name__}: {str(e)[:200]}"
+    done = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for fu in as_completed([pool.submit(run, j) for j in jobs]):
+            y, ok, err = fu.result()
+            rows[y]["n"] += int(ok)
+            if not ok:
+                rows[y]["résultat"], rows[y]["détail"] = "ÉCHEC", err
+            done += 1
+            if on_progress:
+                on_progress(done, len(jobs))
+    for y, r in rows.items():
+        if r["résultat"] != "ÉCHEC" and r["n"]:
+            r["résultat"] = "soumis"
+        r["détail"] = r["détail"] or (f"{r['n']} partie(s) soumise(s)" if r["n"] else "")
+        r.pop("_skipped", None)
+    return [rows[y] for y in years]
+
+
+def complete_block(names: set, year: int) -> Optional[int]:
+    """Taille de bloc dont toutes les parties de l'année sont exportées (la plus grande si plusieurs), sinon ``None``."""
+    sizes = sorted({int(m.group(1)) for n in names for m in [re.match(rf"^era5land_pmax_{year}_b(\d+)_p\d+$", n)] if m}, reverse=True)
+    for b in sizes:
+        if all(part_name(year, k, b) in names for k in range(len(block_plan(year, b)))):
+            return b
+    return None
+
+
+def submit_merges(ee_project: Optional[str], ee_account, years: list) -> list:
+    """Assemble, pour chaque année dont toutes les parties sont exportées, le maximum des parties dans l'asset annuel (tâche courte). Une ligne par année."""
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    project = ee_project or ch.parse_account(ee_account).get("project_id")
+    kw = _export_kwargs(ee)
+    names = _asset_names(ee, project)
     known = _tasks_by_desc(ee)
     rows = []
     for y in years:
-        path, base = asset_path(project, y), DESC.format(year=y)
-        desc = f"{base}_b{int(block_h)}"
-        if _asset_exists(ee, path):
-            rows.append({"année": y, "résultat": "déjà exporté", "détail": path})
+        if f"era5land_pmax_{y}" in names:
+            rows.append({"année": y, "résultat": "déjà exporté", "détail": ""})
             continue
-        prev = known.get(base)
-        replaced = ""
+        b = complete_block(names, y)
+        if b is None:
+            rows.append({"année": y, "résultat": "parties incomplètes", "détail": "attendre la fin des parties"})
+            continue
+        prev = known.get((y, "merge", None))
         if prev and prev[0] in ACTIVE:
-            if prev[3] == int(block_h):
-                rows.append({"année": y, "résultat": "déjà en cours", "détail": f"{prev[0]}, bloc {prev[3]} h"})
-                continue
-            if prev[4] and _cancel(ee, prev[4]):
-                replaced = f" (remplace une tâche de bloc {prev[3] if prev[3] else 'inconnu'})"
-            else:
-                rows.append({"année": y, "résultat": "ÉCHEC", "détail": "tâche active d'un autre bloc non annulable ; annulez-la dans l'onglet Tasks"})
-                continue
+            rows.append({"année": y, "résultat": "déjà en cours", "détail": prev[0]})
+            continue
         try:
-            img = to_store(annual_max_mm(ee, y, block_h))
-            task = ee.batch.Export.image.toAsset(image=img, description=desc, assetId=path, region=region, crs=proj["crs"], crsTransform=proj["transform"],
-                                                 maxPixels=int(1e13), pyramidingPolicy={".default": "mean"})
-            task.start()
-            rows.append({"année": y, "résultat": "soumis", "détail": desc + replaced})
+            coll = ee.ImageCollection([ee.Image(part_path(project, y, k, b)) for k in range(len(block_plan(y, b)))])
+            ee.batch.Export.image.toAsset(image=coll.max(), description=f"catmap_pmax_{y}_merge", assetId=asset_path(project, y), **kw).start()
+            rows.append({"année": y, "résultat": "soumis", "détail": f"assemblage de {len(block_plan(y, b))} parties (bloc {b} h)"})
         except Exception as e:                                  # noqa: BLE001
             rows.append({"année": y, "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:200]}"})
     return rows
 
 
-def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None) -> tuple[list, dict]:
-    """Une ligne par année (asset présent, état de la dernière tâche, taille de bloc de cette tâche) et le décompte par état."""
+def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_h: int = BLOCK_H) -> tuple[list, dict]:
+    """Une ligne par année (état, parties exportées, tâches actives ou en échec pour la taille de bloc choisie) et le décompte par état."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     project = ee_project or ch.parse_account(ee_account).get("project_id")
     years = years or list(range(START_YEAR, END_YEAR + 1))
+    names = _asset_names(ee, project)
     tasks = _tasks_by_desc(ee)
     rows, count = [], {}
     for y in years:
-        st = tasks.get(DESC.format(year=y))
-        ok = _asset_exists(ee, asset_path(project, y))
-        state = "terminé" if ok else {"COMPLETED": "terminé (asset introuvable)", "FAILED": "ÉCHEC", "READY": "en attente", "RUNNING": "en cours",
-                                      "CANCELLED": "annulé", "CANCEL_REQUESTED": "annulation"}.get(st[0] if st else "", "non lancé")
-        block = ""
-        if st and not ok:
-            block = f"bloc {st[3]} h" if st[3] else "bloc inconnu (ancienne version)"
-        err = (st[2] if st and st[2] else "")
-        rows.append({"année": y, "état": state, "bloc": block, "détail": err[:160]})
+        n = len(block_plan(y, block_h))
+        done = sum(part_name(y, k, block_h) in names for k in range(n))
+        st = [tasks.get((y, k, int(block_h))) for k in range(n) if part_name(y, k, block_h) not in names]
+        failed = [t for t in st if t and t[0] in ("FAILED", "CANCELLED")]
+        active = [t for t in st if t and t[0] in ACTIVE]
+        merge = tasks.get((y, "merge", None))
+        err = ""
+        if f"era5land_pmax_{y}" in names:
+            state = "terminé"
+        elif complete_block(names, y) is not None:
+            state = "assemblage en cours" if merge and merge[0] in ACTIVE else ("ÉCHEC assemblage" if merge and merge[0] == "FAILED" else "assemblage à lancer")
+            err = merge[2] if merge and merge[0] == "FAILED" else ""
+        elif failed:
+            state, err = f"ÉCHEC ({len(failed)} partie(s))", failed[0][2] or ""
+        elif active:
+            state = "en cours" if any(t[0] == "RUNNING" for t in active) else "en attente"
+        elif done:
+            state = "partiel"
+        else:
+            state = "non lancé"
+        rows.append({"année": y, "état": state, "parties": f"{done}/{n}", "bloc": f"{block_h} h", "détail": err[:160]})
         count[state] = count.get(state, 0) + 1
     return rows, count
 
 
 def failed_years(rows: list) -> list:
-    return [r["année"] for r in rows if r["état"] in ("ÉCHEC", "annulé", "terminé (asset introuvable)")]
+    """Années à (re)lancer : échec, partiel ou non lancé (les parties déjà exportées ou actives sont sautées)."""
+    return [r["année"] for r in rows if r["état"].startswith("ÉCHEC") and "assemblage" not in r["état"] or r["état"] in ("partiel", "non lancé")]
+
+
+def merge_years(rows: list) -> list:
+    return [r["année"] for r in rows if r["état"] in ("assemblage à lancer", "ÉCHEC assemblage")]
 
 
 # ───────────────────────────── diagnostic ─────────────────────────────
@@ -242,7 +344,8 @@ PLACES = {"Biot (Alpes-Maritimes)": (7.10, 43.62), "Chamonix": (6.87, 45.92), "P
 
 
 def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: int = BLOCK_H) -> list[dict]:
-    """Contrôle sur une année et quelques lieux : jeu de données, unités, masque océan, cohérence blocs / maximum horaire direct, monotonie des durées, temps."""
+    """Contrôle sur une année et quelques lieux, en reproduisant l'export : un calcul par bloc (comme une tâche d'export, tuiles non réduites), puis maximum des blocs
+    en Python. Vérifie jeu de données, nombre d'heures, masque océan, cohérence avec le maximum horaire direct, croissance des durées, temps de calcul."""
     rows = []
     try:
         ch.init_ee(ee_project, ee_account)
@@ -251,37 +354,48 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
         return [{"étape": "authentification", "résultat": "ÉCHEC", "détail": str(e)}]
     ee = ch._ee()
     try:
-        first = ee.ImageCollection(ERA5L).first()
-        bands = first.bandNames().getInfo()
+        bands = ee.ImageCollection(ERA5L).first().bandNames().getInfo()
         rows.append({"étape": "ERA5-Land horaire", "résultat": "OK" if BAND in bands else "ÉCHEC",
                      "détail": f"{ERA5L} : bande {BAND} {'présente' if BAND in bands else 'ABSENTE'} ({len(bands)} bandes)"})
         n_img = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").size().getInfo()
         rows.append({"étape": f"Images horaires {year}", "résultat": "OK" if n_img == hours_in_year(year) else "À CONTRÔLER",
                      "détail": f"{n_img} images pour {hours_in_year(year)} heures attendues"})
         plan = block_plan(year, block_h)
-        rows.append({"étape": "Plan de blocs", "résultat": "OK" if sum(s for _, s in plan) == hours_in_year(year) else "ÉCHEC",
+        rows.append({"étape": "Plan de blocs (= tâches d'export par année)", "résultat": "OK" if sum(s for _, s in plan) == hours_in_year(year) else "ÉCHEC",
                      "détail": f"{len(plan)} blocs de {block_h} h, amorçage {MAX_H} h"})
-        t_start = time.time()
-        img = annual_max_mm(ee, year, block_h)
-        ref = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").select(BAND).max().multiply(1000.0).rename("ref1h")
         fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point(list(c)), {"nom": n}) for n, c in PLACES.items()])
-        res = img.addBands(ref).reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M, tileScale=TILE_SCALE).getInfo()
-        dt = time.time() - t_start
-        rows.append({"étape": "Calcul par blocs (6 lieux)", "résultat": "OK", "détail": f"{dt:.0f} s pour une année et 6 points (le calcul global est une tâche d'export)"})
-        for f in res.get("features", []):
-            p = f["properties"]
-            name = p["nom"]
-            vals = [p.get(b) for b in BANDS]
+        t_start = time.time()
+
+        def one(part):
+            t0, steps = part
+            res = part_max_mm(ee, t0, steps).reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M).getInfo()
+            return {f["properties"]["nom"]: f["properties"] for f in res.get("features", [])}
+        best: dict = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for got in pool.map(one, plan):
+                for name, p in got.items():
+                    cur = best.setdefault(name, {})
+                    for b in BANDS:
+                        v = p.get(b)
+                        if v is not None:
+                            cur[b] = max(cur.get(b, v), v)
+        ref = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").select(BAND).max().multiply(1000.0).rename("ref1h") \
+            .reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M).getInfo()
+        refs = {f["properties"]["nom"]: f["properties"].get("ref1h") for f in ref.get("features", [])}
+        rows.append({"étape": f"Calcul des {len(plan)} blocs (6 lieux)", "résultat": "OK",
+                     "détail": f"{time.time() - t_start:.0f} s ; un bloc correspond à une tâche d'export de l'année"})
+        for name in PLACES:
+            vals = [best.get(name, {}).get(b) for b in BANDS]
             if any(v is None for v in vals):
                 sea = "mer" in name
                 rows.append({"étape": name, "résultat": "OK" if sea else "À CONTRÔLER",
                              "détail": "masqué (aucune valeur)" + (" : attendu en mer" if sea else " : inattendu sur terre")})
                 continue
             mono = all(vals[i] <= vals[i + 1] + 1e-6 for i in range(len(vals) - 1))
-            same = abs(vals[0] - (p.get("ref1h") or 0.0)) < 1e-3 * max(1.0, vals[0])
-            ok = mono and same
-            rows.append({"étape": name, "résultat": "OK" if ok else "À CONTRÔLER",
-                         "détail": " ; ".join(f"{b} {v:.1f} mm" for b, v in zip(BANDS, vals)) + f" ; maximum horaire direct {p.get('ref1h'):.1f} mm"
+            r1 = refs.get(name) or 0.0
+            same = abs(vals[0] - r1) < 1e-3 * max(1.0, vals[0])
+            rows.append({"étape": name, "résultat": "OK" if (mono and same) else "À CONTRÔLER",
+                         "détail": " ; ".join(f"{b} {v:.1f} mm" for b, v in zip(BANDS, vals)) + f" ; maximum horaire direct {r1:.1f} mm"
                          + ("" if mono else " ; durées NON croissantes") + ("" if same else " ; 1 h ≠ maximum horaire direct")})
     except TileError as e:
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": str(e)})
@@ -293,9 +407,6 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
 
 # ───────────────────────────── étape 2 : loi GEV et périodes de retour (Python pur, testable sans Earth Engine) ─────────────────────────────
 import math
-import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable
 
 import numpy as np
 import pandas as pd
