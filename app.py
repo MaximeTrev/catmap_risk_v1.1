@@ -3505,7 +3505,8 @@ def _rain_prep_section():
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
             try:
-                rows = rf.submit_years(ee_p, ee_a, years, block, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                rows = rf.submit_years(ee_p, ee_a, years, block, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))),
+                                       force_block=bool(st.session_state.get("rf_force", False)))
                 n = sum(r["n"] for r in rows)
                 bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
                 msg = f"{n} tâche(s) soumise(s) pour {sum(r['résultat'] == 'soumis' for r in rows)} année(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
@@ -3532,17 +3533,20 @@ def _rain_prep_section():
                        "en cas d'interruption, recliquez : les parties déjà exportées ou en cours sont sautées. « Suivre l'avancement » donne l'état par année.",
                        left=True, wide=True)
         st.checkbox("Suivi limité à la taille de bloc choisie (masque les années suivies avec une autre taille)", value=True, key="rf_only")
+        force = st.checkbox("Toujours utiliser la taille de bloc choisie (ne pas poursuivre une année commencée avec une autre taille ; à cocher après avoir annulé les anciennes tâches)",
+                            value=False, key="rf_force")
         d1, d2, d3 = st.columns(3)
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
             try:
-                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block, only_selected=bool(st.session_state.get("rf_only", True)))
+                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block, only_selected=bool(st.session_state.get("rf_only", True)),
+                                                           force_block=bool(st.session_state.get("rf_force", False)))
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if d2.button("Relancer les échecs", key="rf_retry"):
             ee_p, ee_a = _ee_credentials()
             try:
-                rows, _ = rf.status_table(ee_p, ee_a, None, block)
+                rows, _ = rf.status_table(ee_p, ee_a, None, block, force_block=bool(st.session_state.get("rf_force", False)))
                 todo = rf.failed_years(rows)
             except rf.TileError as e:
                 todo = []
