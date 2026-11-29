@@ -262,10 +262,33 @@ def _export_kwargs(ee):
                 pyramidingPolicy={".default": "mean"})
 
 
+_PART_RE = re.compile(r"^era5land_pmax_(\d{4})_b(\d+)_p\d+$")
+
+
+def _progress(names: set, tasks: dict) -> dict:
+    """{(année, taille de bloc) : parties exportées + parties dont la tâche est active} : avancement de chaque année pour chaque taille de bloc."""
+    prog: dict = {}
+    for n in names:
+        m = _PART_RE.match(n)
+        if m:
+            prog[(int(m.group(1)), int(m.group(2)))] = prog.get((int(m.group(1)), int(m.group(2))), 0) + 1
+    for (y, k, b), v in tasks.items():
+        if isinstance(k, int) and b and v[0] in ACTIVE and part_name(y, k, b) not in names:
+            prog[(y, b)] = prog.get((y, b), 0) + 1
+    return prog
+
+
+def effective_block(year: int, selected: int, prog: dict) -> int:
+    """Taille de bloc à utiliser pour une année : celle où elle a déjà le plus de parties exportées ou en cours (on ne repart pas de zéro), sinon la taille choisie."""
+    c = {b: n for (y, b), n in prog.items() if y == year and n > 0}
+    return max(c, key=lambda b: (c[b], b)) if c else int(selected)
+
+
 def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H, on_progress: Optional[Callable[[int, int], None]] = None,
                  workers: int = 4) -> list:
     """Soumet, pour chaque année non terminée, une tâche d'export PAR BLOC de ``block_h`` heures (assets « parties »), sauf partie déjà exportée ou tâche déjà active
     de même taille de bloc. Les parties d'une année sont ensuite assemblées par ``submit_merges``. Les tâches tournent sur les serveurs Earth Engine, application fermée.
+    Une année déjà commencée avec une autre taille de bloc la poursuit avec cette taille (``effective_block``) ; la taille choisie ne s'applique qu'aux années non commencées.
     Une ligne par année : {année, résultat, n (tâches soumises), détail}."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
@@ -276,27 +299,29 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
     all_tasks = _task_list(ee)
     known = _tasks_by_desc(ee, all_tasks)
     budget = max(0, QUEUE_LIMIT - QUEUE_MARGIN - _active_count(all_tasks))
+    prog = _progress(names, known)
     jobs, rows = [], {}
     for y in years:
         rows[y] = {"année": y, "résultat": "déjà exporté", "n": 0, "détail": "", "_skipped": 0, "reste": 0}
         if f"era5land_pmax_{y}" in names:
             continue
         rows[y]["résultat"] = "déjà en cours"
-        for k, (t0, steps) in enumerate(block_plan(y, block_h)):
-            prev = known.get((y, k, int(block_h)))
-            if part_name(y, k, block_h) in names or (prev and prev[0] in ACTIVE):
+        b = effective_block(y, block_h, prog)
+        for k, (t0, steps) in enumerate(block_plan(y, b)):
+            prev = known.get((y, k, b))
+            if part_name(y, k, b) in names or (prev and prev[0] in ACTIVE):
                 rows[y]["_skipped"] += 1
                 continue
-            jobs.append((y, k, t0, steps))
+            jobs.append((y, k, t0, steps, b))
     for job in jobs[budget:]:
         rows[job[0]]["reste"] += 1
     jobs = jobs[:budget]
 
     def run(job):
-        y, k, t0, steps = job
+        y, k, t0, steps, b = job
         try:
             img = to_store(part_max_mm(ee, t0, steps))
-            ee.batch.Export.image.toAsset(image=img, description=f"catmap_pmax_{y}_p{k:03d}_b{int(block_h)}", assetId=part_path(project, y, k, block_h), **kw).start()
+            ee.batch.Export.image.toAsset(image=img, description=f"catmap_pmax_{y}_p{k:03d}_b{int(b)}", assetId=part_path(project, y, k, b), **kw).start()
             return y, True, ""
         except Exception as e:                                  # noqa: BLE001
             return y, False, f"{type(e).__name__}: {str(e)[:200]}"
@@ -361,7 +386,7 @@ def submit_merges(ee_project: Optional[str], ee_account, years: list) -> list:
     return rows
 
 
-def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_h: int = BLOCK_H) -> tuple[list, dict]:
+def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_sel: int = BLOCK_H) -> tuple[list, dict]:
     """Une ligne par année (état, parties exportées, tâches actives ou en échec pour la taille de bloc choisie) et le décompte par état."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
@@ -373,7 +398,9 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
     for v in tasks.values():
         count[f"tâches {v[0]}"] = count.get(f"tâches {v[0]}", 0) + 1
     count["assets (parties + années)"] = sum(1 for n in names if n.startswith("era5land_pmax_"))
+    prog = _progress(names, tasks)
     for y in years:
+        block_h = effective_block(y, block_sel, prog)
         n = len(block_plan(y, block_h))
         done = sum(part_name(y, k, block_h) in names for k in range(n))
         st = [tasks.get((y, k, int(block_h))) for k in range(n) if part_name(y, k, block_h) not in names]
