@@ -76,6 +76,19 @@ class TestTasks(unittest.TestCase):
         self.assertEqual(rows[0]["reste"], len(rf.block_plan(2001, 120)) - 3)
         self.assertIn("restent à soumettre", rows[0]["détail"])
 
+    def test_started_year_keeps_its_block_size(self):
+        n120 = len(rf.block_plan(2002, 120))
+        names = names_for(2002, 120, range(10))
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p010_b120", "READY")])
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, names):
+            rows = rf.submit_years("p", {"x": 1}, [2002, 2003], 480, workers=1)
+        descs = [c.kwargs["description"] for c in ee.batch.Export.image.toAsset.call_args_list]
+        self.assertEqual(sum(d.startswith("catmap_pmax_2002_") and d.endswith("_b120") for d in descs), n120 - 11)   # 10 exportées, 1 en file
+        self.assertTrue(all(d.endswith("_b480") for d in descs if d.startswith("catmap_pmax_2003_")))
+        self.assertEqual(rows[1]["n"], len(rf.block_plan(2003, 480)))
+        self.assertEqual(rf.effective_block(2002, 480, rf._progress(names, {})), 120)
+        self.assertEqual(rf.effective_block(2004, 480, rf._progress(names, {})), 480)
+
     def test_other_block_size_does_not_collide(self):
         names = names_for(2002, 120, range(len(rf.block_plan(2002, 120))))
         self.assertIsNone(rf.complete_block(names_for(2002, 480, [0, 1]), 2002))
