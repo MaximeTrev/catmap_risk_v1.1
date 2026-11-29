@@ -3551,7 +3551,10 @@ def _rain_prep_section():
         if d3.button("Annuler les tâches en attente ou en cours", key="rf_cancel"):
             ee_p, ee_a = _ee_credentials()
             try:
-                st.session_state["rf_msg"] = ("ok", f"{rf.cancel_active(ee_p, ee_a)} tâche(s) annulée(s) (l'annulation peut prendre quelques instants).")
+                with st.spinner("Annulation des tâches CatMap en attente ou en cours…"):
+                    n_c, err_c = rf.cancel_active(ee_p, ee_a)
+                st.session_state["rf_msg"] = ("err" if err_c else "ok", f"{n_c} tâche(s) annulée(s) (l'annulation peut prendre quelques instants)."
+                                              + (f" Premier échec : {err_c}" if err_c else ""))
             except Exception as e:                              # noqa: BLE001
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if st.button("4. Assembler les années dont toutes les parties sont terminées", key="rf_merge"):
