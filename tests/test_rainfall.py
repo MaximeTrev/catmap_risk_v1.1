@@ -117,6 +117,23 @@ class TestTasks(unittest.TestCase):
         self.assertEqual(rows[2]["détail"], "mémoire")
         self.assertEqual(rows[2]["parties"], f"0/{n}")
 
+    def test_status_limited_to_selected_block_and_cancelled_label(self):
+        n = len(rf.block_plan(2001, 744))
+        names = names_for(2001, 744, range(n), final=True) | names_for(2002, 120, range(3))
+        tasks = [FakeTask("catmap_pmax_2003_p000_b744", "READY"), FakeTask("catmap_pmax_2004_p000_b120", "CANCELLED"),
+                 FakeTask("catmap_pmax_2002_p003_b120", "READY"), FakeTask("catmap_pmax_2005_p000_b744", "CANCELLED")]
+        ee = self._ee(tasks)
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), mock.patch.object(rf, "_asset_names", return_value=names):
+            allr, _ = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004, 2005], 744)
+            rows, count = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004, 2005], 744, only_selected=True)
+        self.assertEqual([r["état"] for r in allr], ["terminé", "en attente", "en attente", "non lancé", "annulé (1 partie(s))"])
+        self.assertEqual(allr[1]["bloc"], "120 h")
+        self.assertEqual([r["année"] for r in rows], [2001, 2003, 2004, 2005])           # 2002 suivie à 120 h : masquée
+        self.assertEqual(count["années suivies avec une autre taille de bloc (masquées)"], 1)
+        self.assertEqual(count["tâches READY"], 1)
+        self.assertEqual(count["assets (parties + années)"], n + 1)
+        self.assertEqual(rf.failed_years(allr), [2004, 2005])
+
     def test_latest_task_wins_and_legacy_names_parse(self):
         ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p000_b480", "FAILED", ts=1), FakeTask("catmap_pmax_2002_p000_b480", "RUNNING", ts=2),
                              FakeTask("catmap_pmax_2003", "RUNNING"), FakeTask("catmap_pmax_2003_b480", "READY"), FakeTask("catmap_pmax_2004_merge", "FAILED"),
