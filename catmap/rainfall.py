@@ -14,6 +14,7 @@ sur quelques lieux avant tout export global.
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timedelta
 from typing import Optional
@@ -34,7 +35,7 @@ END_YEAR = 2025
 SCALE_M = 11132
 STORE_FACTOR = 10                              # dixièmes de mm, entier 16 bits (max 6553 mm)
 FOLDER = "catmap"
-DESC = "catmap_pmax_{year}"
+DESC = "catmap_pmax_{year}"                    # description de base ; la tâche porte « _b<taille de bloc> » en suffixe
 ACTIVE = ("READY", "RUNNING", "UNSUBMITTED")
 
 
@@ -137,20 +138,42 @@ def _asset_exists(ee, path: str) -> bool:
         return False
 
 
+_DESC_RE = re.compile(r"^catmap_pmax_(\d{4})(?:_b(\d+))?$")
+
+
 def _tasks_by_desc(ee) -> dict:
-    """{description: état} de la tâche la plus récente portant cette description."""
+    """{description de base (année) : (état, date de création, message d'erreur, taille de bloc ou None, identifiant)} de la tâche la plus récente de l'année."""
     out = {}
     for t in ee.batch.Task.list():
         st = t.status() if callable(getattr(t, "status", None)) else {}
-        d = st.get("description") or ""
-        if d.startswith("catmap_pmax_"):
-            if d not in out or st.get("creation_timestamp_ms", 0) >= out[d][1]:
-                out[d] = (st.get("state", "?"), st.get("creation_timestamp_ms", 0), st.get("error_message", ""))
-    return {d: v for d, v in out.items()}
+        mt = _DESC_RE.match(st.get("description") or "")
+        if not mt:
+            continue
+        key = DESC.format(year=int(mt.group(1)))
+        ts = st.get("creation_timestamp_ms", 0)
+        if key not in out or ts >= out[key][1]:
+            out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), int(mt.group(2)) if mt.group(2) else None, st.get("id") or getattr(t, "id", None))
+    return out
+
+
+def _cancel(ee, task_id) -> bool:
+    try:
+        ee.data.cancelTask(task_id)
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+def cancel_active(ee_project: Optional[str], ee_account) -> int:
+    """Annule toutes les tâches CatMap en attente ou en cours ; renvoie leur nombre."""
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    return sum(1 for v in _tasks_by_desc(ee).values() if v[0] in ACTIVE and v[4] and _cancel(ee, v[4]))
 
 
 def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H) -> list:
-    """Soumet une tâche d'export par année (sauf asset déjà présent ou tâche en cours). Les tâches tournent sur les serveurs Earth Engine, application fermée."""
+    """Soumet une tâche d'export par année (sauf asset déjà présent ou tâche déjà active avec la même taille de bloc). Une tâche active d'une autre taille de bloc
+    (ou d'une ancienne version) est annulée puis remplacée. Les tâches tournent sur les serveurs Earth Engine, application fermée."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     project = ee_project or ch.parse_account(ee_account).get("project_id")
@@ -160,26 +183,35 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
     known = _tasks_by_desc(ee)
     rows = []
     for y in years:
-        path, desc = asset_path(project, y), DESC.format(year=y)
+        path, base = asset_path(project, y), DESC.format(year=y)
+        desc = f"{base}_b{int(block_h)}"
         if _asset_exists(ee, path):
             rows.append({"année": y, "résultat": "déjà exporté", "détail": path})
             continue
-        if known.get(desc, ("",))[0] in ACTIVE:
-            rows.append({"année": y, "résultat": "déjà en cours", "détail": known[desc][0]})
-            continue
+        prev = known.get(base)
+        replaced = ""
+        if prev and prev[0] in ACTIVE:
+            if prev[3] == int(block_h):
+                rows.append({"année": y, "résultat": "déjà en cours", "détail": f"{prev[0]}, bloc {prev[3]} h"})
+                continue
+            if prev[4] and _cancel(ee, prev[4]):
+                replaced = f" (remplace une tâche de bloc {prev[3] if prev[3] else 'inconnu'})"
+            else:
+                rows.append({"année": y, "résultat": "ÉCHEC", "détail": "tâche active d'un autre bloc non annulable ; annulez-la dans l'onglet Tasks"})
+                continue
         try:
             img = to_store(annual_max_mm(ee, y, block_h))
             task = ee.batch.Export.image.toAsset(image=img, description=desc, assetId=path, region=region, crs=proj["crs"], crsTransform=proj["transform"],
                                                  maxPixels=int(1e13), pyramidingPolicy={".default": "mean"})
             task.start()
-            rows.append({"année": y, "résultat": "soumis", "détail": desc})
+            rows.append({"année": y, "résultat": "soumis", "détail": desc + replaced})
         except Exception as e:                                  # noqa: BLE001
             rows.append({"année": y, "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:200]}"})
     return rows
 
 
 def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None) -> tuple[list, dict]:
-    """Une ligne par année (asset présent, état de la dernière tâche) et le décompte par état."""
+    """Une ligne par année (asset présent, état de la dernière tâche, taille de bloc de cette tâche) et le décompte par état."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     project = ee_project or ch.parse_account(ee_account).get("project_id")
@@ -191,7 +223,11 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
         ok = _asset_exists(ee, asset_path(project, y))
         state = "terminé" if ok else {"COMPLETED": "terminé (asset introuvable)", "FAILED": "ÉCHEC", "READY": "en attente", "RUNNING": "en cours",
                                       "CANCELLED": "annulé", "CANCEL_REQUESTED": "annulation"}.get(st[0] if st else "", "non lancé")
-        rows.append({"année": y, "état": state, "détail": (st[2] if st and st[2] else "")[:160]})
+        block = ""
+        if st and not ok:
+            block = f"bloc {st[3]} h" if st[3] else "bloc inconnu (ancienne version)"
+        err = (st[2] if st and st[2] else "")
+        rows.append({"année": y, "état": state, "bloc": block, "détail": err[:160]})
         count[state] = count.get(state, 0) + 1
     return rows, count
 
