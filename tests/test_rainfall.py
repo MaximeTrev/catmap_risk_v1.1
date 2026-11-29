@@ -45,7 +45,8 @@ def names_for(year, block, ks, final=False):
 class TestTasks(unittest.TestCase):
     def _ee(self, tasks=()):
         ee = mock.MagicMock()
-        ee.batch.Task.list.return_value = list(tasks)
+        ee.data.getTaskList.return_value = [t.status() for t in tasks]
+        ee.batch.Task.list.side_effect = AssertionError("Task.list ne doit pas être utilisé : une requête par tâche")
         return ee
 
     def _patch(self, ee, names):
@@ -117,21 +118,30 @@ class TestTasks(unittest.TestCase):
     def test_cancel_active_only_cancels_active_catmap_tasks(self):
         tasks = [FakeTask("catmap_pmax_2002_p000_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_p000_b120", "FAILED", tid="B"),
                  FakeTask("catmap_pmax_2004", "READY", tid="L"), FakeTask("autre", "RUNNING", tid="C")]
-        for tk in tasks:
-            tk.cancel = mock.MagicMock()
         ee = self._ee(tasks=tasks)
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             n, err = rf.cancel_active("p", {"x": 1}, workers=1)
         self.assertEqual((n, err), (2, ""))
-        self.assertEqual([tk.cancel.call_count for tk in tasks], [1, 0, 1, 0])
+        self.assertEqual(sorted(c.args[0] for c in ee.data.cancelTask.call_args_list), ["A", "L"])
 
-    def test_cancel_reports_first_error(self):
-        tk = FakeTask("catmap_pmax_2002_p000_b120", "READY")
-        tk.cancel = mock.MagicMock(side_effect=RuntimeError("refusé"))
-        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=self._ee(tasks=[tk])):
+    def test_cancel_falls_back_to_operation_and_reports_error(self):
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p000_b120", "READY", tid="A")])
+        ee.data.cancelTask.side_effect = RuntimeError("obsolète")
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
+            n, err = rf.cancel_active("p", {"x": 1}, workers=1)
+        self.assertEqual((n, err), (1, ""))
+        ee.data.cancelOperation.assert_called_once_with("projects/p/operations/A")
+        ee.data.cancelOperation.side_effect = RuntimeError("refusé")
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             n, err = rf.cancel_active("p", {"x": 1}, workers=1)
         self.assertEqual(n, 0)
         self.assertIn("refusé", err)
+
+    def test_task_list_falls_back_to_task_objects(self):
+        ee = mock.MagicMock()
+        ee.data.getTaskList.side_effect = RuntimeError("absent")
+        ee.batch.Task.list.return_value = [FakeTask("catmap_pmax_2002_p000_b120", "READY")]
+        self.assertEqual(rf._task_list(ee)[0]["state"], "READY")
 
     def test_prepare_folder_error_has_hint(self):
         ee = mock.MagicMock()
