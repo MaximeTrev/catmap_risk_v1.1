@@ -386,25 +386,26 @@ def submit_merges(ee_project: Optional[str], ee_account, years: list) -> list:
     return rows
 
 
-def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_sel: int = BLOCK_H) -> tuple[list, dict]:
-    """Une ligne par année (état, parties exportées, tâches actives ou en échec pour la taille de bloc choisie) et le décompte par état."""
+def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_sel: int = BLOCK_H, only_selected: bool = False) -> tuple[list, dict]:
+    """Une ligne par année (état, parties exportées, tâches actives, en échec ou annulées) et le décompte par état.
+
+    Chaque année est suivie avec sa taille de bloc effective (celle où elle a commencé, sinon ``block_sel``). ``only_selected`` limite lignes et décomptes de tâches et
+    d'assets à la taille ``block_sel`` ; les années et tâches des autres tailles sont alors résumées en une ligne « autres tailles de bloc »."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     project = ee_project or ch.parse_account(ee_account).get("project_id")
     years = years or list(range(START_YEAR, END_YEAR + 1))
     names = _asset_names(ee, project)
     tasks = _tasks_by_desc(ee)
-    rows, count = [], {}
-    for v in tasks.values():
-        count[f"tâches {v[0]}"] = count.get(f"tâches {v[0]}", 0) + 1
-    count["assets (parties + années)"] = sum(1 for n in names if n.startswith("era5land_pmax_"))
     prog = _progress(names, tasks)
+    rows, count = [], {}
     for y in years:
         block_h = effective_block(y, block_sel, prog)
         n = len(block_plan(y, block_h))
         done = sum(part_name(y, k, block_h) in names for k in range(n))
         st = [tasks.get((y, k, int(block_h))) for k in range(n) if part_name(y, k, block_h) not in names]
-        failed = [t for t in st if t and t[0] in ("FAILED", "CANCELLED")]
+        failed = [t for t in st if t and t[0] == "FAILED"]
+        cancelled = [t for t in st if t and t[0] in ("CANCELLED", "CANCEL_REQUESTED")]
         active = [t for t in st if t and t[0] in ACTIVE]
         merge = tasks.get((y, "merge", None))
         err = ""
@@ -417,18 +418,34 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
             state, err = f"ÉCHEC ({len(failed)} partie(s))", failed[0][2] or ""
         elif active:
             state = "en cours" if any(t[0] == "RUNNING" for t in active) else "en attente"
+        elif cancelled:
+            state = f"annulé ({len(cancelled)} partie(s))"
         elif done:
             state = "partiel"
         else:
             state = "non lancé"
-        rows.append({"année": y, "état": state, "parties": f"{done}/{n}", "bloc": f"{block_h} h", "détail": err[:160]})
-        count[state] = count.get(state, 0) + 1
-    return rows, count
+        rows.append({"année": y, "état": state, "parties": f"{done}/{n}", "bloc": f"{block_h} h", "détail": err[:160], "_b": block_h})
+    shown = [r for r in rows if r["_b"] == int(block_sel)] if only_selected else rows
+    for key, v in tasks.items():
+        if only_selected and not (key[2] == int(block_sel) or key[1] == "merge"):
+            continue
+        count[f"tâches {v[0]}"] = count.get(f"tâches {v[0]}", 0) + 1
+
+    def counted(nm: str) -> bool:
+        m = _PART_RE.match(nm)
+        return nm.startswith("era5land_pmax_") and (not only_selected or not m or int(m.group(2)) == int(block_sel))
+    count["assets (parties + années)"] = sum(1 for nm in names if counted(nm))
+    for r in shown:
+        count[r["état"]] = count.get(r["état"], 0) + 1
+    if len(rows) - len(shown):
+        count["années suivies avec une autre taille de bloc (masquées)"] = len(rows) - len(shown)
+    return [{k: v for k, v in r.items() if k != "_b"} for r in shown], count
 
 
 def failed_years(rows: list) -> list:
-    """Années à (re)lancer : échec, partiel ou non lancé (les parties déjà exportées ou actives sont sautées)."""
-    return [r["année"] for r in rows if r["état"].startswith("ÉCHEC") and "assemblage" not in r["état"] or r["état"] in ("partiel", "non lancé")]
+    """Années à (re)lancer : échec, annulé, partiel ou non lancé (les parties déjà exportées ou actives sont sautées)."""
+    return [r["année"] for r in rows if (r["état"].startswith("ÉCHEC") and "assemblage" not in r["état"]) or r["état"].startswith("annulé")
+            or r["état"] in ("partiel", "non lancé")]
 
 
 def merge_years(rows: list) -> list:
