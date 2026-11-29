@@ -78,16 +78,18 @@ class TestTasks(unittest.TestCase):
 
     def test_started_year_keeps_its_block_size(self):
         n120 = len(rf.block_plan(2002, 120))
-        names = names_for(2002, 120, range(10))
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p010_b120", "READY")])
+        names = names_for(2002, 120, range((n120 + 1) // 2))
+        ee = self._ee(tasks=[FakeTask(f"catmap_pmax_2002_p{(n120 + 1) // 2:03d}_b120", "READY")])
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, names):
             rows = rf.submit_years("p", {"x": 1}, [2002, 2003], 480, workers=1)
         descs = [c.kwargs["description"] for c in ee.batch.Export.image.toAsset.call_args_list]
-        self.assertEqual(sum(d.startswith("catmap_pmax_2002_") and d.endswith("_b120") for d in descs), n120 - 11)   # 10 exportées, 1 en file
+        self.assertEqual(sum(d.startswith("catmap_pmax_2002_") and d.endswith("_b120") for d in descs), n120 - (n120 + 1) // 2 - 1)   # moitié exportée, 1 en file
         self.assertTrue(all(d.endswith("_b480") for d in descs if d.startswith("catmap_pmax_2003_")))
         self.assertEqual(rows[1]["n"], len(rf.block_plan(2003, 480)))
         self.assertEqual(rf.effective_block(2002, 480, rf._progress(names, {})), 120)
         self.assertEqual(rf.effective_block(2004, 480, rf._progress(names, {})), 480)
+        few = names_for(2005, 120, range(5))                          # quelques parties seulement : on repart à la taille choisie
+        self.assertEqual(rf.effective_block(2005, 744, rf._progress(few, {})), 744)
 
     def test_other_block_size_does_not_collide(self):
         names = names_for(2002, 120, range(len(rf.block_plan(2002, 120))))
@@ -119,9 +121,9 @@ class TestTasks(unittest.TestCase):
 
     def test_status_limited_to_selected_block_and_cancelled_label(self):
         n = len(rf.block_plan(2001, 744))
-        names = names_for(2001, 744, range(n), final=True) | names_for(2002, 120, range(3))
+        names = names_for(2001, 744, range(n), final=True) | names_for(2002, 120, range(40))
         tasks = [FakeTask("catmap_pmax_2003_p000_b744", "READY"), FakeTask("catmap_pmax_2004_p000_b120", "CANCELLED"),
-                 FakeTask("catmap_pmax_2002_p003_b120", "READY"), FakeTask("catmap_pmax_2005_p000_b744", "CANCELLED")]
+                 FakeTask("catmap_pmax_2002_p040_b120", "READY"), FakeTask("catmap_pmax_2005_p000_b744", "CANCELLED")]
         ee = self._ee(tasks)
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), mock.patch.object(rf, "_asset_names", return_value=names):
             allr, _ = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004, 2005], 744)
