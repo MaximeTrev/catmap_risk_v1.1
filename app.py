@@ -3515,7 +3515,13 @@ def _rain_prep_section():
                        "(1) n'est pas concluant (mémoire, délai, bande absente), les 75 tâches échoueraient à leur tour. La case vous oblige à vérifier le test "
                        "avant de lancer. Les tâches tournent ensuite sur les serveurs Earth Engine, application fermée ; « Suivre l'avancement » donne leur état et "
                        "« Relancer les échecs » reprend celles qui ont échoué.", left=True, wide=True)
-        d1, d2 = st.columns(2)
+        d1, d2, d3 = st.columns(3)
+        if d3.button("Annuler les tâches en attente ou en cours", key="rf_cancel"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                st.session_state["rf_msg"] = ("ok", f"{rf.cancel_active(ee_p, ee_a)} tâche(s) annulée(s) (l'annulation peut prendre quelques instants).")
+            except Exception as e:                              # noqa: BLE001
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
             try:
