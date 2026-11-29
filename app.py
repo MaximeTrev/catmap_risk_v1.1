@@ -3531,11 +3531,12 @@ def _rain_prep_section():
                        "avant de lancer. Les tâches tournent ensuite sur les serveurs Earth Engine, application fermée. La soumission peut prendre plusieurs minutes ; "
                        "en cas d'interruption, recliquez : les parties déjà exportées ou en cours sont sautées. « Suivre l'avancement » donne l'état par année.",
                        left=True, wide=True)
+        st.checkbox("Suivi limité à la taille de bloc choisie (masque les années suivies avec une autre taille)", value=True, key="rf_only")
         d1, d2, d3 = st.columns(3)
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
             try:
-                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block)
+                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block, only_selected=bool(st.session_state.get("rf_only", True)))
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if d2.button("Relancer les échecs", key="rf_retry"):
