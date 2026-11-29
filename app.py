@@ -3480,8 +3480,8 @@ def _rain_prep_section():
         block = int(_select_help("Taille de bloc de calcul (heures)",
                                  "Une année est découpée en blocs de cette durée ; **chaque bloc est une tâche d'export distincte** (asset « partie »), assemblée ensuite "
                                  "en un asset annuel (bouton 4). Le calcul se fait « en flux » (jour par jour), donc la taille du bloc influe surtout sur le nombre de tâches "
-                                 "et leur durée : 2208 h (92 jours, défaut) = 4 tâches par an ; 744 h = 12 tâches ; 120 h = 74 tâches. Réduisez-la si une tâche dépasse le "
-                                 "délai ou la mémoire ; 8784 h = une tâche par an. Multiple de 24 h. Le test (1) reproduit un bloc comme une tâche d'export ; le même réglage "
+                                 "et leur durée : 120 h (défaut) = 74 tâches par an, la plus sûre ; 480 h = 19 ; 744 h = 12 ; 2208 h = 4 mais a dépassé la mémoire au test. Plus le bloc est grand, moins il y a "
+                                 "de tâches (la file Earth Engine est limitée à 3000) mais plus la mémoire est sollicitée : testez 240, 480 puis 744 h avec le bouton 1 et gardez la plus grande qui passe. Multiple de 24 h. Le test (1) reproduit un bloc comme une tâche d'export ; le même réglage "
                                  "sert à l'export.", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
@@ -3509,6 +3509,10 @@ def _rain_prep_section():
                 n = sum(r["n"] for r in rows)
                 bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
                 msg = f"{n} tâche(s) soumise(s) pour {sum(r['résultat'] == 'soumis' for r in rows)} année(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
+                left = sum(r.get("reste", 0) for r in rows)
+                if left:
+                    msg += (f" {left} tâche(s) restent à soumettre : la file Earth Engine est limitée à {rf.QUEUE_LIMIT} tâches. Recliquez sur « Relancer les échecs » "
+                            "quand une partie des tâches sera terminée.")
                 if bad:
                     msg += f" {len(bad)} année(s) avec échec de soumission, par exemple : {bad[0]['détail']}"
                 st.session_state["rf_msg"] = ("err" if bad else "ok", msg)
