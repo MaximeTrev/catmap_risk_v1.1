@@ -35,61 +35,87 @@ class FakeTask:
         return self._s
 
 
-class TestTasks(unittest.TestCase):
-    def _ee(self, existing=(), tasks=()):
-        ee = mock.MagicMock()
+def names_for(year, block, ks, final=False):
+    out = {rf.part_name(year, k, block) for k in ks}
+    if final:
+        out.add(f"era5land_pmax_{year}")
+    return out
 
-        def get_asset(p):
-            if p not in existing:
-                raise RuntimeError("not found")
-        ee.data.getAsset.side_effect = get_asset
+
+class TestTasks(unittest.TestCase):
+    def _ee(self, tasks=()):
+        ee = mock.MagicMock()
         ee.batch.Task.list.return_value = list(tasks)
         return ee
 
-    def test_submit_skips_existing_and_active(self):
-        ee = self._ee(existing={rf.asset_path("p", 2001)}, tasks=[FakeTask("catmap_pmax_2002_b120", "RUNNING")])
-        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), \
-                mock.patch.object(rf, "annual_max_mm", return_value=mock.MagicMock()), mock.patch.object(rf, "prepare_folder", return_value="x"):
-            rows = rf.submit_years("p", {"x": 1}, [2001, 2002, 2003], 120)
-        self.assertEqual([r["résultat"] for r in rows], ["déjà exporté", "déjà en cours", "soumis"])
-        self.assertEqual(ee.batch.Export.image.toAsset.call_count, 1)
-        self.assertIn("catmap_pmax_2003_b120", ee.batch.Export.image.toAsset.call_args.kwargs["description"])
+    def _patch(self, ee, names):
+        return mock.patch.multiple(rf, _asset_names=mock.MagicMock(return_value=names), part_max_mm=mock.MagicMock(return_value=mock.MagicMock()),
+                                   prepare_folder=mock.MagicMock(return_value="x"), _export_kwargs=mock.MagicMock(return_value={}))
 
-    def test_active_task_of_other_block_is_replaced(self):
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b480", "READY", tid="OLD"), FakeTask("catmap_pmax_2003", "RUNNING", tid="OLD2")])
-        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), \
-                mock.patch.object(rf, "annual_max_mm", return_value=mock.MagicMock()), mock.patch.object(rf, "prepare_folder", return_value="x"):
-            rows = rf.submit_years("p", {"x": 1}, [2002, 2003], 120)
-        self.assertEqual([r["résultat"] for r in rows], ["soumis", "soumis"])
-        self.assertEqual([c.args[0] for c in ee.data.cancelTask.call_args_list], ["OLD", "OLD2"])
-        self.assertIn("remplace", rows[0]["détail"])
+    def test_submit_one_task_per_missing_part(self):
+        n = len(rf.block_plan(2001, 480))
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p001_b480", "RUNNING")])
+        names = names_for(2001, 480, range(n), final=True) | names_for(2002, 480, [0])
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, names):
+            rows = rf.submit_years("p", {"x": 1}, [2001, 2002], 480, workers=1)
+        self.assertEqual(rows[0]["résultat"], "déjà exporté")
+        n2 = len(rf.block_plan(2002, 480))
+        self.assertEqual(rows[1]["n"], n2 - 2)                      # partie 0 exportée, partie 1 déjà active
+        self.assertEqual(ee.batch.Export.image.toAsset.call_count, n2 - 2)
+        descs = [c.kwargs["description"] for c in ee.batch.Export.image.toAsset.call_args_list]
+        self.assertIn("catmap_pmax_2002_p002_b480", descs)
+        self.assertNotIn("catmap_pmax_2002_p001_b480", descs)
+
+    def test_other_block_size_does_not_collide(self):
+        names = names_for(2002, 120, range(len(rf.block_plan(2002, 120))))
+        self.assertIsNone(rf.complete_block(names_for(2002, 480, [0, 1]), 2002))
+        self.assertEqual(rf.complete_block(names, 2002), 120)
+        self.assertEqual(rf.complete_block(names | names_for(2002, 480, range(len(rf.block_plan(2002, 480)))), 2002), 480)
+
+    def test_merge_only_when_all_parts_exist(self):
+        ee = self._ee()
+        names = names_for(2002, 480, range(len(rf.block_plan(2002, 480)))) | names_for(2003, 480, [0])
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, names):
+            rows = rf.submit_merges("p", {"x": 1}, [2002, 2003])
+        self.assertEqual([r["résultat"] for r in rows], ["soumis", "parties incomplètes"])
+        self.assertEqual(ee.batch.Export.image.toAsset.call_args.kwargs["description"], "catmap_pmax_2002_merge")
+
+    def test_status_states(self):
+        n = len(rf.block_plan(2001, 480))
+        names = names_for(2001, 480, range(n), final=True) | names_for(2002, 480, range(n)) | names_for(2005, 480, [0])
+        tasks = [FakeTask("catmap_pmax_2003_p000_b480", "FAILED", err="mémoire"), FakeTask("catmap_pmax_2004_p000_b480", "READY"),
+                 FakeTask("catmap_pmax_2006_p000_b480", "RUNNING")]
+        ee = self._ee(tasks)
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), mock.patch.object(rf, "_asset_names", return_value=names):
+            rows, count = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004, 2005, 2006, 2007], 480)
+        self.assertEqual([r["état"] for r in rows], ["terminé", "assemblage à lancer", "ÉCHEC (1 partie(s))", "en attente", "partiel", "en cours", "non lancé"])
+        self.assertEqual(rf.failed_years(rows), [2003, 2005, 2007])
+        self.assertEqual(rf.merge_years(rows), [2002])
+        self.assertEqual(rows[2]["détail"], "mémoire")
+        self.assertEqual(rows[2]["parties"], f"0/{n}")
+
+    def test_latest_task_wins_and_legacy_names_parse(self):
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p000_b480", "FAILED", ts=1), FakeTask("catmap_pmax_2002_p000_b480", "RUNNING", ts=2),
+                             FakeTask("catmap_pmax_2003", "RUNNING"), FakeTask("catmap_pmax_2003_b480", "READY"), FakeTask("catmap_pmax_2004_merge", "FAILED"),
+                             FakeTask("autre", "RUNNING")])
+        k = rf._tasks_by_desc(ee)
+        self.assertEqual(k[(2002, 0, 480)][0], "RUNNING")
+        self.assertIn((2003, None, None), k)
+        self.assertIn((2003, None, 480), k)
+        self.assertIn((2004, "merge", None), k)
+        self.assertEqual(len(k), 4)
 
     def test_cancel_active_only_cancels_active_catmap_tasks(self):
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_b120", "FAILED", tid="B"),
-                             FakeTask("autre", "RUNNING", tid="C")])
+        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p000_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_p000_b120", "FAILED", tid="B"),
+                             FakeTask("catmap_pmax_2004", "READY", tid="L"), FakeTask("autre", "RUNNING", tid="C")])
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             n = rf.cancel_active("p", {"x": 1})
-        self.assertEqual(n, 1)
-        ee.data.cancelTask.assert_called_once_with("A")
-
-    def test_status_and_failed(self):
-        ee = self._ee(existing={rf.asset_path("p", 2001)},
-                      tasks=[FakeTask("catmap_pmax_2002_b480", "FAILED", err="mémoire"), FakeTask("catmap_pmax_2003_b120", "READY"),
-                             FakeTask("autre", "RUNNING")])
-        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
-            rows, count = rf.status_table("p", {"x": 1}, [2001, 2002, 2003, 2004])
-        self.assertEqual([r["état"] for r in rows], ["terminé", "ÉCHEC", "en attente", "non lancé"])
-        self.assertEqual(rf.failed_years(rows), [2002])
-        self.assertEqual(rows[1]["bloc"], "bloc 480 h")
-        self.assertEqual(rows[2]["bloc"], "bloc 120 h")
-        self.assertEqual(count["terminé"], 1)
-
-    def test_latest_task_wins(self):
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_b480", "FAILED", ts=1), FakeTask("catmap_pmax_2002_b120", "RUNNING", ts=2)])
-        self.assertEqual(rf._tasks_by_desc(ee)["catmap_pmax_2002"][0], "RUNNING")
+        self.assertEqual(n, 2)
+        self.assertEqual(sorted(c.args[0] for c in ee.data.cancelTask.call_args_list), ["A", "L"])
 
     def test_prepare_folder_error_has_hint(self):
-        ee = self._ee()
+        ee = mock.MagicMock()
+        ee.data.getAsset.side_effect = RuntimeError("nf")
         ee.data.createFolder.side_effect = RuntimeError("permission")
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
             with self.assertRaises(rf.TileError) as cm:
