@@ -195,10 +195,15 @@ def _asset_names(ee, project: str) -> set:
 _DESC_RE = re.compile(r"^catmap_pmax_(\d{4})(?:_(merge)|_p(\d+))?(?:_b(\d+))?$")
 
 
-def _tasks_by_desc(ee) -> dict:
+def _task_list(ee) -> list:
+    """Liste des tâches du compte, lue UNE fois par opération (la lecture de milliers de tâches est lente)."""
+    return list(ee.batch.Task.list())
+
+
+def _tasks_by_desc(ee, tasks: Optional[list] = None) -> dict:
     """{(année, partie ou 'merge' ou None, bloc ou None) : (état, date de création, message d'erreur, bloc, identifiant)} : tâche la plus récente de chaque clé."""
     out = {}
-    for t in ee.batch.Task.list():
+    for t in (tasks if tasks is not None else _task_list(ee)):
         st = t.status() if callable(getattr(t, "status", None)) else {}
         mt = _DESC_RE.match(st.get("description") or "")
         if not mt:
@@ -212,28 +217,44 @@ def _tasks_by_desc(ee) -> dict:
     return out
 
 
-def _active_count(ee) -> int:
+def _active_count(tasks: list) -> int:
     """Nombre de tâches en attente ou en cours du compte (toutes confondues : la limite de file d'Earth Engine les compte toutes)."""
     n = 0
-    for t in ee.batch.Task.list():
+    for t in tasks:
         st = t.status() if callable(getattr(t, "status", None)) else {}
         n += st.get("state") in ACTIVE
     return n
 
 
-def _cancel(ee, task_id) -> bool:
+def _cancel_task(ee, t) -> Optional[str]:
+    """Annule une tâche ; renvoie ``None`` si réussi, sinon le message d'erreur."""
     try:
-        ee.data.cancelTask(task_id)
-        return True
-    except Exception:                                           # noqa: BLE001
-        return False
+        if callable(getattr(t, "cancel", None)):
+            t.cancel()
+        else:
+            ee.data.cancelTask((t.status() or {}).get("id") or getattr(t, "id", None))
+        return None
+    except Exception as e:                                      # noqa: BLE001
+        return f"{type(e).__name__}: {str(e)[:160]}"
 
 
-def cancel_active(ee_project: Optional[str], ee_account) -> int:
-    """Annule toutes les tâches CatMap en attente ou en cours (y compris celles d'anciennes versions) ; renvoie leur nombre."""
+def cancel_active(ee_project: Optional[str], ee_account, workers: int = 8) -> tuple[int, str]:
+    """Annule toutes les tâches CatMap en attente ou en cours (y compris celles d'anciennes versions), en parallèle ; renvoie (nombre annulé, premier message d'erreur)."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
-    return sum(1 for v in _tasks_by_desc(ee).values() if v[0] in ACTIVE and v[4] and _cancel(ee, v[4]))
+    todo = []
+    for t in _task_list(ee):
+        st = t.status() if callable(getattr(t, "status", None)) else {}
+        if st.get("state") in ACTIVE and _DESC_RE.match(st.get("description") or ""):
+            todo.append(t)
+    ok, first = 0, ""
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for err in pool.map(lambda t: _cancel_task(ee, t), todo):
+            if err is None:
+                ok += 1
+            elif not first:
+                first = err
+    return ok, first
 
 
 def _export_kwargs(ee):
@@ -253,8 +274,9 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
     prepare_folder(ee_project, ee_account)
     kw = _export_kwargs(ee)
     names = _asset_names(ee, project)
-    known = _tasks_by_desc(ee)
-    budget = max(0, QUEUE_LIMIT - QUEUE_MARGIN - _active_count(ee))
+    all_tasks = _task_list(ee)
+    known = _tasks_by_desc(ee, all_tasks)
+    budget = max(0, QUEUE_LIMIT - QUEUE_MARGIN - _active_count(all_tasks))
     jobs, rows = [], {}
     for y in years:
         rows[y] = {"année": y, "résultat": "déjà exporté", "n": 0, "détail": "", "_skipped": 0, "reste": 0}
@@ -347,6 +369,9 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
     names = _asset_names(ee, project)
     tasks = _tasks_by_desc(ee)
     rows, count = [], {}
+    for v in tasks.values():
+        count[f"tâches {v[0]}"] = count.get(f"tâches {v[0]}", 0) + 1
+    count["assets (parties + années)"] = sum(1 for n in names if n.startswith("era5land_pmax_"))
     for y in years:
         n = len(block_plan(y, block_h))
         done = sum(part_name(y, k, block_h) in names for k in range(n))
