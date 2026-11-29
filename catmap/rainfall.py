@@ -278,10 +278,14 @@ def _progress(names: set, tasks: dict) -> dict:
     return prog
 
 
+CONTINUE_FRACTION = 0.5
+
+
 def effective_block(year: int, selected: int, prog: dict) -> int:
-    """Taille de bloc à utiliser pour une année : celle où elle a déjà le plus de parties exportées ou en cours (on ne repart pas de zéro), sinon la taille choisie."""
-    c = {b: n for (y, b), n in prog.items() if y == year and n > 0}
-    return max(c, key=lambda b: (c[b], b)) if c else int(selected)
+    """Taille de bloc à utiliser pour une année : celle où elle est déjà avancée d'au moins la moitié (parties exportées ou en cours), pour ne pas la recommencer ;
+    sinon la taille choisie (quelques parties exportées à une autre taille ne justifient pas de continuer en nombreuses petites tâches)."""
+    c = {b: n for (y, b), n in prog.items() if y == year and n >= CONTINUE_FRACTION * len(block_plan(year, b))}
+    return max(c, key=lambda b: (c[b] / len(block_plan(year, b)), b)) if c else int(selected)
 
 
 def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H, on_progress: Optional[Callable[[int, int], None]] = None,
