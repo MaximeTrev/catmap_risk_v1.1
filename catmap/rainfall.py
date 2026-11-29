@@ -4,9 +4,8 @@ Pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 j, 7 j), maximum annuel de
 Earth Engine à partir d'ERA5-Land horaire (``ECMWF/ERA5_LAND/HOURLY``, bande ``total_precipitation_hourly``, en m, maille d'environ 11 km, terres émergées) et
 exporté dans un asset par année (``projects/<projet>/assets/catmap/era5land_pmax_<année>``), en dixièmes de mm (entier 16 bits).
 
-Calcul exact par blocs de ``BLOCK_H`` heures, sans tableau par pixel (qui dépassait la mémoire d'Earth Engine) : sommes glissantes mises à jour heure par heure
-(``iterate``) avec une file des ``MAX_H`` dernières heures ; la fenêtre compte pour l'année où elle SE TERMINE (les 168 h précédentes, éventuellement de
-l'année d'avant, amorcent le calcul).
+Calcul en flux (voir ``_block_max``) : cumuls horaires du jour et de la veille, fenêtres de 1, 3, 6 et 24 h à départ horaire (exact) ; 7 jours à pas journalier
+(jeu journalier ERA5-Land). La fenêtre compte pour l'année où elle SE TERMINE.
 
 Export : une tâche par bloc (asset « partie » ``era5land_pmax_<année>_b<bloc>_p<k>``) car un graphe d'année entière dépasse la mémoire d'Earth Engine, puis une tâche
 d'assemblage par année (maximum des parties) vers l'asset annuel.
@@ -29,10 +28,13 @@ TileError = ch.TileError
 ERA5L = "ECMWF/ERA5_LAND/HOURLY"
 BAND = "total_precipitation_hourly"          # mètres d'eau par heure
 DURATIONS_H = (1, 3, 6, 24, 168)
+SHORT_H = (1, 3, 6, 24)                        # durées calculées à pas horaire ; 168 h (7 jours) à pas journalier
+DAILY = "ECMWF/ERA5_LAND/DAILY_AGGR"
+DAILY_BAND = "total_precipitation_sum"      # m ; à valider par le diagnostic
 BANDS = [f"d{n}h" for n in DURATIONS_H]
 MAX_H = max(DURATIONS_H)
-BLOCK_H = 480                                  # heures parcourues par bloc (réglable : plus petit = tâches plus courtes, plus de blocs)
-BLOCK_CHOICES = (24, 48, 120, 240, 480, 744)
+BLOCK_H = 2208                                 # heures par bloc = par tâche d'export (multiple de 24) ; 2208 h = 92 jours, soit 4 tâches par an
+BLOCK_CHOICES = (120, 480, 744, 2208, 4392, 8784)
 TILE_SCALE = 16                                # diagnostic : tuiles d'agrégation réduites (mémoire)
 START_YEAR = 1951                              # la série ERA5-Land débute le 1950-01-01 à 01 h : 1950 est incomplète
 END_YEAR = 2025
@@ -57,38 +59,63 @@ def hours_in_year(year: int) -> int:
 
 def block_plan(year: int, block_h: int = BLOCK_H) -> list:
     """[(début du bloc, nombre d'heures de départ de fenêtre)] : chaque heure de l'année est un départ de fenêtre une seule fois."""
+    if block_h % 24:
+        raise ValueError("la taille de bloc doit être un multiple de 24 h.")
     n = hours_in_year(year)
     t0 = datetime(year, 1, 1)
     return [(t0 + timedelta(hours=off), min(block_h, n - off)) for off in range(0, n, block_h)]
 
 
 def _block_max(ee, t0: datetime, steps: int) -> dict:
-    """Maximum, sur les ``steps`` heures du bloc, de la pluie cumulée (m) sur chaque durée, fenêtre identifiée par son heure de FIN : {durée: image}.
+    """Maximum, sur les ``steps`` heures du bloc (multiple de 24), de la pluie cumulée (m) sur chaque durée, fenêtre identifiée par son heure de FIN : {durée: image}.
 
-    Sans tableau par pixel (mémoire) : on parcourt les heures du bloc en tenant à jour une file des ``MAX_H`` dernières heures et une somme glissante par durée
-    (somme += heure entrante − heure sortante) ; les ``MAX_H`` heures précédant le bloc amorcent la file, donc toutes les fenêtres sont complètes."""
-    fmt = "%Y-%m-%dT%H:%M:%S"
-    base = ee.ImageCollection(ERA5L).select(BAND).sort("system:time_start")
-    prev = base.filterDate((t0 - timedelta(hours=MAX_H)).strftime(fmt), t0.strftime(fmt)).toList(MAX_H)
-    main = base.filterDate(t0.strftime(fmt), (t0 + timedelta(hours=steps)).strftime(fmt))
-    init = {"dq": prev}
-    for n in DURATIONS_H:
-        s0 = ee.ImageCollection.fromImages(prev.slice(MAX_H - n)).sum()
-        init[f"s{n}"] = s0
-        init[f"m{n}"] = s0.multiply(0.0)
+    Calcul « en flux », sans état qui s'accumule (les versions par ``iterate`` puis par tableau dépassaient la mémoire d'Earth Engine) : une fonction par jour calcule les
+    cumuls horaires du jour et de la veille (P[h] = somme des heures 0 à h) ; toute fenêtre de n ≤ 24 h se termine dans le jour et vaut P[h] − P[h−n] (ou
+    P[h] + total de la veille − P_veille[h−n+24] si elle chevauche minuit). Le maximum des jours est ensuite pris par une réduction de collection (streaming).
+    7 jours : somme de 7 jours consécutifs du jeu journalier ERA5-Land, fenêtres alignées sur le jour (le départ horaire n'est pas exploré : maximum légèrement
+    inférieur ou égal à celui des fenêtres de départ horaire)."""
+    if steps % 24:
+        raise ValueError("le nombre d'heures d'un bloc doit être un multiple de 24.")
+    nd = steps // 24
+    start = ee.Date(t0.strftime("%Y-%m-%dT%H:%M:%S"))
+    base = ee.ImageCollection(ERA5L).select(BAND)
+    daily = ee.ImageCollection(DAILY).select(DAILY_BAND)
 
-    def step(img, state):
-        state = ee.Dictionary(state)
-        x = ee.Image(img)
-        dq = ee.List(state.get("dq"))
-        new = {"dq": dq.slice(1).add(x)}
-        for n in DURATIONS_H:
-            s = ee.Image(state.get(f"s{n}")).add(x).subtract(ee.Image(dq.get(MAX_H - n)))
-            new[f"s{n}"] = s
-            new[f"m{n}"] = ee.Image(state.get(f"m{n}")).max(s)
-        return ee.Dictionary(new)
-    final = ee.Dictionary(main.iterate(step, ee.Dictionary(init)))
-    return {n: ee.Image(final.get(f"m{n}")) for n in DURATIONS_H}
+    def hour(day, h):
+        return ee.Image(base.filterDate(day.advance(h, "hour"), day.advance(h + 1, "hour")).first())
+
+    def cumul(day):
+        out, acc = [], None
+        for h in range(24):
+            x = hour(day, h)
+            acc = x if acc is None else acc.add(x)
+            out.append(acc)
+        return out
+
+    def per_day(i):
+        day = start.advance(ee.Number(i), "day")
+        pc, pp = cumul(day), cumul(day.advance(-1, "day"))
+        bands = []
+        for n in SHORT_H:
+            best = None
+            for h in range(24):
+                if n <= h + 1:
+                    cand = pc[h] if h - n < 0 else pc[h].subtract(pc[h - n])
+                else:
+                    cand = pc[h].add(pp[23]).subtract(pp[h - n + 24])
+                best = cand if best is None else best.max(cand)
+            bands.append(best.rename(f"d{n}h"))
+        return ee.Image.cat(bands)
+
+    def week(i):
+        d = start.advance(ee.Number(i), "day")
+        return daily.filterDate(d.advance(-6, "day"), d.advance(1, "day")).sum().rename("d168h")
+
+    idx = ee.List.sequence(0, nd - 1)
+    short = ee.ImageCollection.fromImages(idx.map(per_day)).max()
+    long_ = ee.ImageCollection.fromImages(idx.map(week)).max()
+    allb = short.addBands(long_)
+    return {n: allb.select(f"d{n}h") for n in DURATIONS_H}
 
 
 def annual_max_mm(ee, year: int, block_h: int = BLOCK_H):
@@ -362,7 +389,7 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
                      "détail": f"{n_img} images pour {hours_in_year(year)} heures attendues"})
         plan = block_plan(year, block_h)
         rows.append({"étape": "Plan de blocs (= tâches d'export par année)", "résultat": "OK" if sum(s for _, s in plan) == hours_in_year(year) else "ÉCHEC",
-                     "détail": f"{len(plan)} blocs de {block_h} h, amorçage {MAX_H} h"})
+                     "détail": f"{len(plan)} blocs de {block_h} h, chaque jour est calculé avec la veille ; 7 jours : 6 jours précédents"})
         fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point(list(c)), {"nom": n}) for n, c in PLACES.items()])
         t_start = time.time()
 
@@ -384,6 +411,19 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
         refs = {f["properties"]["nom"]: f["properties"].get("ref1h") for f in ref.get("features", [])}
         rows.append({"étape": f"Calcul des {len(plan)} blocs (6 lieux)", "résultat": "OK",
                      "détail": f"{time.time() - t_start:.0f} s ; un bloc correspond à une tâche d'export de l'année"})
+        try:
+            d0, d1 = f"{year}-07-15", f"{year}-07-16"
+            hsum = ee.ImageCollection(ERA5L).filterDate(d0, d1).select(BAND).sum().multiply(1000.0).rename("h")
+            dly = ee.ImageCollection(DAILY).filterDate(d0, d1).select(DAILY_BAND).first().multiply(1000.0).rename("j")
+            chk = hsum.addBands(dly).reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M).getInfo()
+            diffs = [abs(f["properties"]["h"] - f["properties"]["j"]) for f in chk.get("features", [])
+                     if f["properties"].get("h") is not None and f["properties"].get("j") is not None]
+            ok = bool(diffs) and max(diffs) < 0.05
+            rows.append({"étape": "Jeu journalier (7 jours)", "résultat": "OK" if ok else "À CONTRÔLER",
+                         "détail": f"{DAILY} bande {DAILY_BAND} ; écart maximal avec la somme des 24 heures du {d0} : "
+                                   + (f"{max(diffs):.3f} mm" if diffs else "aucune valeur comparable")})
+        except Exception as e:                                  # noqa: BLE001
+            rows.append({"étape": "Jeu journalier (7 jours)", "résultat": "ÉCHEC", "détail": f"{type(e).__name__}: {str(e)[:200]}"})
         for name in PLACES:
             vals = [best.get(name, {}).get(b) for b in BANDS]
             if any(v is None for v in vals):
