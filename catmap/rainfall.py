@@ -196,15 +196,18 @@ _DESC_RE = re.compile(r"^catmap_pmax_(\d{4})(?:_(merge)|_p(\d+))?(?:_b(\d+))?$")
 
 
 def _task_list(ee) -> list:
-    """Liste des tâches du compte, lue UNE fois par opération (la lecture de milliers de tâches est lente)."""
-    return list(ee.batch.Task.list())
+    """États de toutes les tâches du compte (dictionnaires), lus en UNE requête paginée. ``Task.status()`` ferait une requête par tâche : avec des milliers de
+    tâches, des dizaines de minutes."""
+    try:
+        return [dict(d) for d in ee.data.getTaskList()]
+    except Exception:                                           # noqa: BLE001
+        return [t.status() for t in ee.batch.Task.list()]
 
 
 def _tasks_by_desc(ee, tasks: Optional[list] = None) -> dict:
     """{(année, partie ou 'merge' ou None, bloc ou None) : (état, date de création, message d'erreur, bloc, identifiant)} : tâche la plus récente de chaque clé."""
     out = {}
-    for t in (tasks if tasks is not None else _task_list(ee)):
-        st = t.status() if callable(getattr(t, "status", None)) else {}
+    for st in (tasks if tasks is not None else _task_list(ee)):
         mt = _DESC_RE.match(st.get("description") or "")
         if not mt:
             continue
@@ -213,28 +216,27 @@ def _tasks_by_desc(ee, tasks: Optional[list] = None) -> dict:
         key = (int(mt.group(1)), part, block)
         ts = st.get("creation_timestamp_ms", 0)
         if key not in out or ts >= out[key][1]:
-            out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), block, st.get("id") or getattr(t, "id", None))
+            out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), block, st.get("id"))
     return out
 
 
 def _active_count(tasks: list) -> int:
     """Nombre de tâches en attente ou en cours du compte (toutes confondues : la limite de file d'Earth Engine les compte toutes)."""
-    n = 0
-    for t in tasks:
-        st = t.status() if callable(getattr(t, "status", None)) else {}
-        n += st.get("state") in ACTIVE
-    return n
+    return sum(1 for st in tasks if st.get("state") in ACTIVE)
 
 
-def _cancel_task(ee, t) -> Optional[str]:
+def _cancel_task(ee, task_id, project: Optional[str] = None) -> Optional[str]:
     """Annule une tâche ; renvoie ``None`` si réussi, sinon le message d'erreur."""
     try:
-        if callable(getattr(t, "cancel", None)):
-            t.cancel()
-        else:
-            ee.data.cancelTask((t.status() or {}).get("id") or getattr(t, "id", None))
+        ee.data.cancelTask(task_id)
         return None
     except Exception as e:                                      # noqa: BLE001
+        if project and hasattr(ee.data, "cancelOperation"):
+            try:
+                ee.data.cancelOperation(f"projects/{project}/operations/{task_id}")
+                return None
+            except Exception as e2:                             # noqa: BLE001
+                e = e2
         return f"{type(e).__name__}: {str(e)[:160]}"
 
 
@@ -242,14 +244,11 @@ def cancel_active(ee_project: Optional[str], ee_account, workers: int = 8) -> tu
     """Annule toutes les tâches CatMap en attente ou en cours (y compris celles d'anciennes versions), en parallèle ; renvoie (nombre annulé, premier message d'erreur)."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
-    todo = []
-    for t in _task_list(ee):
-        st = t.status() if callable(getattr(t, "status", None)) else {}
-        if st.get("state") in ACTIVE and _DESC_RE.match(st.get("description") or ""):
-            todo.append(t)
+    project = ee_project or ch.parse_account(ee_account).get("project_id")
+    ids = [st.get("id") for st in _task_list(ee) if st.get("state") in ACTIVE and _DESC_RE.match(st.get("description") or "") and st.get("id")]
     ok, first = 0, ""
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for err in pool.map(lambda t: _cancel_task(ee, t), todo):
+        for err in pool.map(lambda i: _cancel_task(ee, i, project), ids):
             if err is None:
                 ok += 1
             elif not first:
@@ -302,6 +301,8 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
         except Exception as e:                                  # noqa: BLE001
             return y, False, f"{type(e).__name__}: {str(e)[:200]}"
     done = 0
+    if on_progress:
+        on_progress(0, max(1, len(jobs)))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for fu in as_completed([pool.submit(run, j) for j in jobs]):
             y, ok, err = fu.result()
