@@ -289,7 +289,7 @@ def effective_block(year: int, selected: int, prog: dict) -> int:
 
 
 def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: int = BLOCK_H, on_progress: Optional[Callable[[int, int], None]] = None,
-                 workers: int = 4) -> list:
+                 workers: int = 4, force_block: bool = False) -> list:
     """Soumet, pour chaque année non terminée, une tâche d'export PAR BLOC de ``block_h`` heures (assets « parties »), sauf partie déjà exportée ou tâche déjà active
     de même taille de bloc. Les parties d'une année sont ensuite assemblées par ``submit_merges``. Les tâches tournent sur les serveurs Earth Engine, application fermée.
     Une année déjà commencée avec une autre taille de bloc la poursuit avec cette taille (``effective_block``) ; la taille choisie ne s'applique qu'aux années non commencées.
@@ -310,7 +310,7 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
         if f"era5land_pmax_{y}" in names:
             continue
         rows[y]["résultat"] = "déjà en cours"
-        b = effective_block(y, block_h, prog)
+        b = int(block_h) if force_block else effective_block(y, block_h, prog)
         for k, (t0, steps) in enumerate(block_plan(y, b)):
             prev = known.get((y, k, b))
             if part_name(y, k, b) in names or (prev and prev[0] in ACTIVE):
@@ -390,7 +390,7 @@ def submit_merges(ee_project: Optional[str], ee_account, years: list) -> list:
     return rows
 
 
-def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_sel: int = BLOCK_H, only_selected: bool = False) -> tuple[list, dict]:
+def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = None, block_sel: int = BLOCK_H, only_selected: bool = False, force_block: bool = False) -> tuple[list, dict]:
     """Une ligne par année (état, parties exportées, tâches actives, en échec ou annulées) et le décompte par état.
 
     Chaque année est suivie avec sa taille de bloc effective (celle où elle a commencé, sinon ``block_sel``). ``only_selected`` limite lignes et décomptes de tâches et
@@ -404,7 +404,7 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
     prog = _progress(names, tasks)
     rows, count = [], {}
     for y in years:
-        block_h = effective_block(y, block_sel, prog)
+        block_h = int(block_sel) if force_block else effective_block(y, block_sel, prog)
         n = len(block_plan(y, block_h))
         done = sum(part_name(y, k, block_h) in names for k in range(n))
         st = [tasks.get((y, k, int(block_h))) for k in range(n) if part_name(y, k, block_h) not in names]
