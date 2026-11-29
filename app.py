@@ -3468,7 +3468,7 @@ def _rain_prep_section():
         _help_line("Méthode, hypothèses et références",
                    "**Étape 1** : pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 jour, 7 jours), maximum annuel de la pluie cumulée sur une fenêtre glissante "
                    "d'un pas horaire, calculé dans Earth Engine à partir d'ERA5-Land horaire (≈ 11 km, terres émergées, bande total_precipitation_hourly) puis "
-                   f"exporté dans un asset par année ({rf.START_YEAR} à {rf.END_YEAR}). 1950 est écartée : la série commence le 1er janvier 1950 à 01 h. "
+                   f"exporté dans un asset par année ({rf.START_YEAR} à {rf.END_YEAR}), calculé en plusieurs tâches par année (une par bloc d'heures) puis assemblé. 1950 est écartée : la série commence le 1er janvier 1950 à 01 h. "
                    "Une fenêtre à cheval sur deux années compte pour l'année où elle se termine. Valeurs stockées en dixièmes de mm.\n\n"
                    "**Étapes suivantes** : moyenne des maxima sur la zone d'analyse (maille du point pour 1 à 5 km ; moyenne pondérée par la surface des mailles pour "
                    "10 km et les bassins), ajustement d'une loi GEV sur les maxima annuels par moments L, périodes de retour.\n\n"
@@ -3478,15 +3478,19 @@ def _rain_prep_section():
                    "Earth Engine » sur le compte de service.\n\n" + refs_md("era5land", "era5", "gev", "gee"), wide=True, label_style="font-size:.875rem")
         year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
         block = int(_select_help("Taille de bloc de calcul (heures)",
-                                 "Nombre d'heures parcourues par bloc de calcul : plus petit = tâches plus courtes mais plus de blocs (chacun est amorcé sur 168 h "
-                                 "de pluie précédente). Le même réglage sert au test et à l'export. Défaut : 480 h ; à réduire si Earth Engine signale un dépassement "
-                                 "de mémoire ou de délai.", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
+                                 "Une année est découpée en blocs de cette durée ; **chaque bloc est une tâche d'export distincte** (asset « partie »), assemblée ensuite "
+                                 "en un asset annuel (bouton 4). Un bloc plus petit = tâches plus légères en mémoire (Earth Engine a refusé une année en un seul calcul : "
+                                 "« out of memory ») mais plus nombreuses : environ 8 800 h par an ÷ taille de bloc, soit 19 tâches par an à 480 h et 74 à 120 h "
+                                 "(chacune amorcée sur 168 h de pluie précédente). Le test (1) reproduit un bloc comme une tâche d'export ; le même réglage sert à l'export. "
+                                 "Défaut : 480 h ; à réduire si le test ou les tâches échouent pour la mémoire.",
+                                 list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
-            with st.spinner("Calcul de contrôle dans Earth Engine (peut durer quelques minutes)…"):
+            with st.spinner("Calcul de contrôle dans Earth Engine (un calcul par bloc ; plusieurs minutes)…"):
                 st.session_state["rf_diag"] = rf.diagnose(ee_p, ee_a, year, block)
         if st.session_state.get("rf_diag"):
             _stretch(st.dataframe, pd.DataFrame(st.session_state["rf_diag"]), hide_index=True)
+        n_years = rf.END_YEAR - rf.START_YEAR + 1
         c1, c2, c3 = st.columns([3, 3, 1])
         if c1.button("2. Préparer le dossier d'assets", key="rf_prep"):
             ee_p, ee_a = _ee_credentials()
@@ -3495,46 +3499,66 @@ def _rain_prep_section():
                     st.session_state["rf_msg"] = ("ok", "Dossier prêt : " + rf.prepare_folder(ee_p, ee_a) + " (créé ou déjà existant ; droits d'écriture validés).")
             except Exception as e:                              # noqa: BLE001
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
-        ok = st.checkbox(f"Le test est concluant : lancer l'export de {rf.START_YEAR} à {rf.END_YEAR} ({rf.END_YEAR - rf.START_YEAR + 1} tâches)", key="rf_ok")
-        if c2.button("3. Lancer toutes les années", key="rf_all", disabled=not ok):
+        ok = st.checkbox(f"Le test est concluant : lancer l'export de {rf.START_YEAR} à {rf.END_YEAR} ({n_years} années, soit environ "
+                         f"{n_years * len(rf.block_plan(2001, block))} tâches par blocs de {block} h)", key="rf_ok")
+
+        def _submit(years):
             ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
             try:
-                rows = rf.submit_years(ee_p, ee_a, list(range(rf.START_YEAR, rf.END_YEAR + 1)), block)
-                n = sum(r["résultat"] == "soumis" for r in rows)
-                st.session_state["rf_msg"] = ("ok", f"{n} tâche(s) soumise(s) ; elles tournent sur les serveurs Earth Engine, application fermée.")
+                rows = rf.submit_years(ee_p, ee_a, years, block, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                n = sum(r["n"] for r in rows)
                 bad = [r for r in rows if r["résultat"] == "ÉCHEC"]
+                msg = f"{n} tâche(s) soumise(s) pour {sum(r['résultat'] == 'soumis' for r in rows)} année(s) ; elles tournent sur les serveurs Earth Engine, application fermée."
                 if bad:
-                    st.session_state["rf_msg"] = ("err", st.session_state["rf_msg"][1] + f" {len(bad)} échec(s) de soumission, par exemple : {bad[0]['détail']}")
+                    msg += f" {len(bad)} année(s) avec échec de soumission, par exemple : {bad[0]['détail']}"
+                st.session_state["rf_msg"] = ("err" if bad else "ok", msg)
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
+            bar.empty()
+        if c2.button("3. Lancer toutes les années", key="rf_all", disabled=not ok):
+            _submit(list(range(rf.START_YEAR, rf.END_YEAR + 1)))
         with c3:
-            _help_icon("**Export à l'échelle du monde.** Chaque tâche calcule une année entière sur toutes les terres émergées d'ERA5-Land (rectangle "
-                       "−180° à 180°, −90° à 90° ; la mer est masquée), et non sur vos points : une fois les 75 assets prêts dans Earth Engine, n'importe quel "
-                       "point, un seul ou des centaines de milliers, se lit sans recalcul.\n\n"
-                       "**Pourquoi cocher la case.** Le bouton soumet 75 tâches d'un coup ; chacune consomme du temps de calcul et du quota Earth Engine. Si le test "
-                       "(1) n'est pas concluant (mémoire, délai, bande absente), les 75 tâches échoueraient à leur tour. La case vous oblige à vérifier le test "
-                       "avant de lancer. Les tâches tournent ensuite sur les serveurs Earth Engine, application fermée ; « Suivre l'avancement » donne leur état et "
-                       "« Relancer les échecs » reprend celles qui ont échoué.", left=True, wide=True)
+            _help_icon("**Export à l'échelle du monde, en plusieurs tâches par année.** Chaque tâche calcule un bloc d'heures (voir « Taille de bloc ») sur toutes les "
+                       "terres émergées d'ERA5-Land (rectangle −180° à 180°, −90° à 90° ; la mer est masquée), et non sur vos points. Les parties d'une année sont "
+                       "ensuite assemblées (bouton 4). Une fois les 75 assets annuels prêts, n'importe quel point, un seul ou des centaines de milliers, se lit "
+                       "sans recalcul.\n\n"
+                       "**Pourquoi cocher la case.** Le bouton soumet plusieurs centaines de tâches ; chacune consomme du temps de calcul et du quota Earth Engine. "
+                       "Si le test (1) n'est pas concluant (mémoire, délai, bande absente), elles échoueraient à leur tour. La case vous oblige à vérifier le test "
+                       "avant de lancer. Les tâches tournent ensuite sur les serveurs Earth Engine, application fermée. La soumission peut prendre plusieurs minutes ; "
+                       "en cas d'interruption, recliquez : les parties déjà exportées ou en cours sont sautées. « Suivre l'avancement » donne l'état par année.",
+                       left=True, wide=True)
         d1, d2, d3 = st.columns(3)
+        if d1.button("Suivre l'avancement", key="rf_status"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block)
+            except rf.TileError as e:
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
+        if d2.button("Relancer les échecs", key="rf_retry"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                rows, _ = rf.status_table(ee_p, ee_a, None, block)
+                todo = rf.failed_years(rows)
+            except rf.TileError as e:
+                todo = []
+                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
+            if todo:
+                _submit(todo)
         if d3.button("Annuler les tâches en attente ou en cours", key="rf_cancel"):
             ee_p, ee_a = _ee_credentials()
             try:
                 st.session_state["rf_msg"] = ("ok", f"{rf.cancel_active(ee_p, ee_a)} tâche(s) annulée(s) (l'annulation peut prendre quelques instants).")
             except Exception as e:                              # noqa: BLE001
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
-        if d1.button("Suivre l'avancement", key="rf_status"):
+        if st.button("4. Assembler les années dont toutes les parties sont terminées", key="rf_merge"):
             ee_p, ee_a = _ee_credentials()
             try:
-                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a)
-            except rf.TileError as e:
-                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
-        if d2.button("Relancer les échecs", key="rf_retry"):
-            ee_p, ee_a = _ee_credentials()
-            try:
-                rows, _ = rf.status_table(ee_p, ee_a)
-                todo = rf.failed_years(rows) + [r["année"] for r in rows if r["état"] == "non lancé"]
-                sub = rf.submit_years(ee_p, ee_a, todo, block) if todo else []
-                st.session_state["rf_msg"] = ("ok", f"{sum(r['résultat'] == 'soumis' for r in sub)} tâche(s) relancée(s) sur {len(todo)}.")
+                rows, _ = rf.status_table(ee_p, ee_a, None, block)
+                sub = rf.submit_merges(ee_p, ee_a, rf.merge_years(rows)) if rf.merge_years(rows) else []
+                bad = [r for r in sub if r["résultat"] == "ÉCHEC"]
+                st.session_state["rf_msg"] = ("err" if bad else "ok", f"{sum(r['résultat'] == 'soumis' for r in sub)} assemblage(s) soumis"
+                                              + (f" ; échec : {bad[0]['détail']}" if bad else "") + ". À répéter quand de nouvelles années ont fini leurs parties.")
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if st.session_state.get("rf_msg"):
