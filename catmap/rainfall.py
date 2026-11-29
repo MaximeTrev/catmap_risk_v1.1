@@ -33,8 +33,8 @@ DAILY = "ECMWF/ERA5_LAND/DAILY_AGGR"
 DAILY_BAND = "total_precipitation_sum"      # m ; à valider par le diagnostic
 BANDS = [f"d{n}h" for n in DURATIONS_H]
 MAX_H = max(DURATIONS_H)
-BLOCK_H = 2208                                 # heures par bloc = par tâche d'export (multiple de 24) ; 2208 h = 92 jours, soit 4 tâches par an
-BLOCK_CHOICES = (120, 480, 744, 2208, 4392, 8784)
+BLOCK_H = 120                                  # heures par bloc = par tâche d'export (multiple de 24) ; 120 h = 74 tâches par an (2208 h a dépassé la mémoire)
+BLOCK_CHOICES = (120, 240, 480, 744, 2208)
 TILE_SCALE = 16                                # diagnostic : tuiles d'agrégation réduites (mémoire)
 START_YEAR = 1951                              # la série ERA5-Land débute le 1950-01-01 à 01 h : 1950 est incomplète
 END_YEAR = 2025
@@ -43,6 +43,8 @@ STORE_FACTOR = 10                              # dixièmes de mm, entier 16 bits
 FOLDER = "catmap"
 DESC = "catmap_pmax_{year}"                    # description de base ; la tâche porte « _b<taille de bloc> » en suffixe
 ACTIVE = ("READY", "RUNNING", "UNSUBMITTED")
+QUEUE_LIMIT = 3000                             # tâches en file par utilisateur (limite Earth Engine) ; on en laisse une marge
+QUEUE_MARGIN = 100
 
 
 def asset_folder(project: str) -> str:
@@ -210,6 +212,15 @@ def _tasks_by_desc(ee) -> dict:
     return out
 
 
+def _active_count(ee) -> int:
+    """Nombre de tâches en attente ou en cours du compte (toutes confondues : la limite de file d'Earth Engine les compte toutes)."""
+    n = 0
+    for t in ee.batch.Task.list():
+        st = t.status() if callable(getattr(t, "status", None)) else {}
+        n += st.get("state") in ACTIVE
+    return n
+
+
 def _cancel(ee, task_id) -> bool:
     try:
         ee.data.cancelTask(task_id)
@@ -243,9 +254,10 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
     kw = _export_kwargs(ee)
     names = _asset_names(ee, project)
     known = _tasks_by_desc(ee)
+    budget = max(0, QUEUE_LIMIT - QUEUE_MARGIN - _active_count(ee))
     jobs, rows = [], {}
     for y in years:
-        rows[y] = {"année": y, "résultat": "déjà exporté", "n": 0, "détail": "", "_skipped": 0}
+        rows[y] = {"année": y, "résultat": "déjà exporté", "n": 0, "détail": "", "_skipped": 0, "reste": 0}
         if f"era5land_pmax_{y}" in names:
             continue
         rows[y]["résultat"] = "déjà en cours"
@@ -255,6 +267,9 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
                 rows[y]["_skipped"] += 1
                 continue
             jobs.append((y, k, t0, steps))
+    for job in jobs[budget:]:
+        rows[job[0]]["reste"] += 1
+    jobs = jobs[:budget]
 
     def run(job):
         y, k, t0, steps = job
@@ -278,6 +293,8 @@ def submit_years(ee_project: Optional[str], ee_account, years: list, block_h: in
         if r["résultat"] != "ÉCHEC" and r["n"]:
             r["résultat"] = "soumis"
         r["détail"] = r["détail"] or (f"{r['n']} partie(s) soumise(s)" if r["n"] else "")
+        if r["reste"]:
+            r["détail"] += f" ; {r['reste']} partie(s) restent à soumettre (file limitée)"
         r.pop("_skipped", None)
     return [rows[y] for y in years]
 
@@ -408,7 +425,8 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
                             cur[b] = max(cur.get(b, v), v)
         ref = ee.ImageCollection(ERA5L).filterDate(f"{year}-01-01", f"{year + 1}-01-01").select(BAND).max().multiply(1000.0).rename("ref1h") \
             .reduceRegions(collection=fc, reducer=ee.Reducer.first(), scale=SCALE_M).getInfo()
-        refs = {f["properties"]["nom"]: f["properties"].get("ref1h") for f in ref.get("features", [])}
+        refs = {f["properties"]["nom"]: (f["properties"].get("ref1h") if f["properties"].get("ref1h") is not None else f["properties"].get("first"))
+                for f in ref.get("features", [])}
         rows.append({"étape": f"Calcul des {len(plan)} blocs (6 lieux)", "résultat": "OK",
                      "détail": f"{time.time() - t_start:.0f} s ; un bloc correspond à une tâche d'export de l'année"})
         try:
@@ -432,8 +450,9 @@ def diagnose(ee_project: Optional[str], ee_account, year: int = 2020, block_h: i
                              "détail": "masqué (aucune valeur)" + (" : attendu en mer" if sea else " : inattendu sur terre")})
                 continue
             mono = all(vals[i] <= vals[i + 1] + 1e-6 for i in range(len(vals) - 1))
-            r1 = refs.get(name) or 0.0
-            same = abs(vals[0] - r1) < 1e-3 * max(1.0, vals[0])
+            r1 = refs.get(name)
+            same = r1 is not None and abs(vals[0] - r1) < 1e-3 * max(1.0, vals[0])
+            r1 = r1 if r1 is not None else float("nan")
             rows.append({"étape": name, "résultat": "OK" if (mono and same) else "À CONTRÔLER",
                          "détail": " ; ".join(f"{b} {v:.1f} mm" for b, v in zip(BANDS, vals)) + f" ; maximum horaire direct {r1:.1f} mm"
                          + ("" if mono else " ; durées NON croissantes") + ("" if same else " ; 1 h ≠ maximum horaire direct")})
