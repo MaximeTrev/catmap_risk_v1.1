@@ -115,12 +115,23 @@ class TestTasks(unittest.TestCase):
         self.assertEqual(len(k), 4)
 
     def test_cancel_active_only_cancels_active_catmap_tasks(self):
-        ee = self._ee(tasks=[FakeTask("catmap_pmax_2002_p000_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_p000_b120", "FAILED", tid="B"),
-                             FakeTask("catmap_pmax_2004", "READY", tid="L"), FakeTask("autre", "RUNNING", tid="C")])
+        tasks = [FakeTask("catmap_pmax_2002_p000_b120", "RUNNING", tid="A"), FakeTask("catmap_pmax_2003_p000_b120", "FAILED", tid="B"),
+                 FakeTask("catmap_pmax_2004", "READY", tid="L"), FakeTask("autre", "RUNNING", tid="C")]
+        for tk in tasks:
+            tk.cancel = mock.MagicMock()
+        ee = self._ee(tasks=tasks)
         with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee):
-            n = rf.cancel_active("p", {"x": 1})
-        self.assertEqual(n, 2)
-        self.assertEqual(sorted(c.args[0] for c in ee.data.cancelTask.call_args_list), ["A", "L"])
+            n, err = rf.cancel_active("p", {"x": 1}, workers=1)
+        self.assertEqual((n, err), (2, ""))
+        self.assertEqual([tk.cancel.call_count for tk in tasks], [1, 0, 1, 0])
+
+    def test_cancel_reports_first_error(self):
+        tk = FakeTask("catmap_pmax_2002_p000_b120", "READY")
+        tk.cancel = mock.MagicMock(side_effect=RuntimeError("refusé"))
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=self._ee(tasks=[tk])):
+            n, err = rf.cancel_active("p", {"x": 1}, workers=1)
+        self.assertEqual(n, 0)
+        self.assertIn("refusé", err)
 
     def test_prepare_folder_error_has_hint(self):
         ee = mock.MagicMock()
