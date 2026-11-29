@@ -3469,7 +3469,7 @@ def _rain_prep_section():
                    "**Étape 1** : pour chaque année et chaque durée (1 h, 3 h, 6 h, 1 jour, 7 jours), maximum annuel de la pluie cumulée sur une fenêtre glissante "
                    "d'un pas horaire, calculé dans Earth Engine à partir d'ERA5-Land horaire (≈ 11 km, terres émergées, bande total_precipitation_hourly) puis "
                    f"exporté dans un asset par année ({rf.START_YEAR} à {rf.END_YEAR}), calculé en plusieurs tâches par année (une par bloc d'heures) puis assemblé. 1950 est écartée : la série commence le 1er janvier 1950 à 01 h. "
-                   "Une fenêtre à cheval sur deux années compte pour l'année où elle se termine. Valeurs stockées en dixièmes de mm.\n\n"
+                   "Une fenêtre à cheval sur deux années compte pour l'année où elle se termine. Fenêtres de 1, 3, 6 et 24 h à départ horaire ; 7 jours à pas journalier (jeu journalier ERA5-Land), donc un peu inférieur ou égal au vrai maximum glissant. Valeurs stockées en dixièmes de mm.\n\n"
                    "**Étapes suivantes** : moyenne des maxima sur la zone d'analyse (maille du point pour 1 à 5 km ; moyenne pondérée par la surface des mailles pour "
                    "10 km et les bassins), ajustement d'une loi GEV sur les maxima annuels par moments L, périodes de retour.\n\n"
                    "**Limites** : une réanalyse lisse et sous-estime les pluies extrêmes de courte durée (valeurs à lire comme des ordres de grandeur) ; la moyenne "
@@ -3479,11 +3479,10 @@ def _rain_prep_section():
         year = int(st.number_input("Année du test", min_value=rf.START_YEAR, max_value=rf.END_YEAR, value=2020, step=1, key="rf_year"))
         block = int(_select_help("Taille de bloc de calcul (heures)",
                                  "Une année est découpée en blocs de cette durée ; **chaque bloc est une tâche d'export distincte** (asset « partie »), assemblée ensuite "
-                                 "en un asset annuel (bouton 4). Un bloc plus petit = tâches plus légères en mémoire (Earth Engine a refusé une année en un seul calcul : "
-                                 "« out of memory ») mais plus nombreuses : environ 8 800 h par an ÷ taille de bloc, soit 19 tâches par an à 480 h et 74 à 120 h "
-                                 "(chacune amorcée sur 168 h de pluie précédente). Le test (1) reproduit un bloc comme une tâche d'export ; le même réglage sert à l'export. "
-                                 "Défaut : 480 h ; à réduire si le test ou les tâches échouent pour la mémoire.",
-                                 list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
+                                 "en un asset annuel (bouton 4). Le calcul se fait « en flux » (jour par jour), donc la taille du bloc influe surtout sur le nombre de tâches "
+                                 "et leur durée : 2208 h (92 jours, défaut) = 4 tâches par an ; 744 h = 12 tâches ; 120 h = 74 tâches. Réduisez-la si une tâche dépasse le "
+                                 "délai ou la mémoire ; 8784 h = une tâche par an. Multiple de 24 h. Le test (1) reproduit un bloc comme une tâche d'export ; le même réglage "
+                                 "sert à l'export.", list(rf.BLOCK_CHOICES), index=list(rf.BLOCK_CHOICES).index(rf.BLOCK_H), key="rf_block"))
         if st.button("1. Tester le calcul sur une année et 6 lieux", key="rf_test"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Calcul de contrôle dans Earth Engine (un calcul par bloc ; plusieurs minutes)…"):
