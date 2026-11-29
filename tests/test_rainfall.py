@@ -66,6 +66,15 @@ class TestTasks(unittest.TestCase):
         self.assertIn("catmap_pmax_2002_p002_b480", descs)
         self.assertNotIn("catmap_pmax_2002_p001_b480", descs)
 
+    def test_submission_is_capped_by_queue_limit(self):
+        busy = [FakeTask(f"catmap_pmax_1999_p{k:03d}_b120", "READY", tid=str(k)) for k in range(rf.QUEUE_LIMIT - rf.QUEUE_MARGIN - 3)]
+        ee = self._ee(tasks=busy)
+        with mock.patch.object(rf.ch, "init_ee"), mock.patch.object(rf.ch, "_ee", return_value=ee), self._patch(ee, set()):
+            rows = rf.submit_years("p", {"x": 1}, [2001], 120, workers=1)
+        self.assertEqual(rows[0]["n"], 3)
+        self.assertEqual(rows[0]["reste"], len(rf.block_plan(2001, 120)) - 3)
+        self.assertIn("restent à soumettre", rows[0]["détail"])
+
     def test_other_block_size_does_not_collide(self):
         names = names_for(2002, 120, range(len(rf.block_plan(2002, 120))))
         self.assertIsNone(rf.complete_block(names_for(2002, 480, [0, 1]), 2002))
