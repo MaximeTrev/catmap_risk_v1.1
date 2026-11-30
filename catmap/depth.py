@@ -7,8 +7,9 @@ Chaîne simplifiée, entièrement analytique après lecture de quelques valeurs 
 3. débit de pointe par l'hydrogramme unitaire triangulaire SCS (NEH-630 ch. 16) : Qp = 0,208 · A · Q / Tp (A en km², Q en mm, Tp en h), Tp = D/2 + 0,6 Tc ;
    temps de concentration de Kirpich (1940) : Tc(min) = 0,0195 · L^0,77 · S^−0,385 (L en m, S en m/m), longueur du cours d'eau par la loi de Hack (1957) :
    L = 1,4 · A^0,6 (milles, milles²) ; A = aire drainée MERIT Hydro (maximum dans 1 km autour du point, pour viser le cours d'eau voisin) ;
-4. hauteur dans le chenal par Manning, chenal large rectangulaire : h = (n · Qp / (W · √S))^0,6, largeur W = 2,71 · Qp^0,557 (relation largeur-débit citée par
-   Andreadis et al., 2013 — coefficients à vérifier avant publication), n = 0,05 par défaut, pente S = pente locale du MNT bornée à [0,001 ; 0,1] ;
+4. hauteur dans le chenal par Manning, chenal large rectangulaire : h = (n · Qp / (W · √S))^0,6, largeur W = 7,2 · Qp^0,5 (relation largeur-débit de Moody et Troutman
+   (2002), reprise par Andreadis et al. (2013) pour le débit de plein bord ≈ pointe de période de retour 2 ans ; CatMap l'applique à des débits de pointe de
+   toute période de retour : extension non validée ; stable, chenal unique), n = 0,05 par défaut, pente S = pente locale du MNT bornée à [0,001 ; 0,1] ;
 5. hauteur au point = max(0, h − HAND), HAND = hauteur au-dessus du drainage le plus proche (jeu communautaire Earth Engine, Donchyts et al. 2016) ; sans HAND
    lisible, seule la hauteur dans le chenal est donnée.
 
@@ -74,11 +75,11 @@ def peak_discharge(q_mm: float, area_km2: float, d_h: float, tc_h: float) -> flo
 
 
 def channel_depth_m(qp: float, slope: float, manning: float = MANNING_N) -> float:
-    """Hauteur d'eau (m) par Manning, chenal large ; largeur W = 2,71 Q^0,557."""
+    """Hauteur d'eau (m) par Manning, chenal large ; largeur W = 7,2 Q^0,5 (Moody et Troutman, 2002)."""
     if qp <= 0:
         return 0.0
     s = min(max(slope, SLOPE_BOUNDS[0]), SLOPE_BOUNDS[1])
-    w = 2.71 * qp ** 0.557
+    w = 7.2 * qp ** 0.5
     return (manning * qp / (w * math.sqrt(s))) ** 0.6
 
 
