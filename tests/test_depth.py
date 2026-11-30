@@ -54,8 +54,8 @@ class TestEstimate(unittest.TestCase):
         self.assertEqual(out[dp.STATUS].iloc[0], "ok")
         self.assertTrue(out[dp.STATUS].iloc[1].startswith("hors terre"))
         self.assertEqual(out[dp.STATUS].iloc[2], "coordonnées invalides")
-        self.assertGreater(out[dp.col("debit", 24, 100)].iloc[0], out[dp.col("debit", 24, 10)].iloc[0])
-        self.assertIn(dp.col("eau", 24, 10), out.columns)
+        self.assertGreater(out[dp.col("debit", 100)].iloc[0], out[dp.col("debit", 10)].iloc[0])
+        self.assertIn(dp.col("eau", 10), out.columns)
         self.assertTrue(s["hand"])
 
     def test_errors(self):
@@ -63,6 +63,18 @@ class TestEstimate(unittest.TestCase):
             dp.estimate(pd.DataFrame({"lat": [1.0], "lon": [1.0]}), "lat", "lon", "p", None, 24)
         with self.assertRaises(ValueError):
             self._run(self._df(), manning=1.0)
+
+    def test_cross(self):
+        d = pd.DataFrame({"debordement_RP10_raw": [1.0, 0.0, 2.0, 0.0, None], "debordement_RP10_hydro": [3.0, 0.5, 0.0, 0.0, None]})
+        for mode, exp in (("max", [3.0, 0.5, 2.0, 0.0, None]), ("mean", [2.0, 0.5, 2.0, 0.0, None]), ("jrc", [1.0, 0.5, 2.0, 0.0, None])):
+            o = dp.cross(d, [10], mode)
+            got = [None if pd.isna(x) else x for x in o["debordement_RP10_croise"]]
+            self.assertEqual(got, exp, mode)
+        self.assertEqual(list(dp.cross(d, [10], "max")["debordement_RP10_source"]), ["JRC et CatMap (max)", "CatMap", "JRC", "aucune inondation", "sans donnée"])
+        self.assertNotIn("debordement_RP10_croise", dp.cross(d, [10], "both").columns)
+        self.assertNotIn("debordement_RP100_croise", dp.cross(d, [100], "max").columns)
+        with self.assertRaises(ValueError):
+            dp.cross(d, [10], "x")
 
     def test_diagnose_auth_failure_no_secret(self):
         with mock.patch.object(dp.ch, "init_ee", side_effect=dp.TileError("initialisation impossible")):
