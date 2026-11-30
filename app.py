@@ -50,6 +50,7 @@ from catmap import coastalhazard as coast
 from catmap import copernicus as cop
 from catmap import runoff as rs
 from catmap import rainfall as rf
+from catmap import depth as dp
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -3629,6 +3630,70 @@ def _rain_return_section(df, lat_c, lon_c, zone, name):
                    "Engine (utilisation non commerciale au regard de l'abonnement). Vérifiez les conditions de réutilisation.")
 
 
+def _depth_section(name):
+    """Phase 3 : hauteur d'eau indicative (SCS-CN, hydrogramme SCS, Manning, HAND), à partir des pluies de l'étape 2."""
+    with st.expander("Hauteur d'eau indicative (ordre de grandeur, à valider)"):
+        _help_line("Méthode, hypothèses et références",
+                   "**Chaîne** : pluie de période de retour T (étape précédente) → lame ruisselée par **SCS-CN** (numéro de courbe GCN250, condition d'humidité "
+                   "moyenne ; Ia = 0,2 S) → débit de pointe par l'**hydrogramme unitaire triangulaire SCS** (aire drainée MERIT Hydro, maximum dans 1 km autour du "
+                   "point pour viser le cours d'eau voisin ; temps de concentration de Kirpich, longueur du cours d'eau par la loi de Hack) → hauteur dans le chenal "
+                   "par **Manning** (chenal large, largeur W = 2,71 Q^0,557 d'après Andreadis et al., 2013, coefficients à vérifier ; n réglable) → hauteur au point "
+                   "= max(0, hauteur du chenal − **HAND**), HAND = hauteur au-dessus du drainage le plus proche.\n\n"
+                   "**Hypothèses** : pluie uniforme sur le bassin, de même période de retour que le débit, sans facteur d'abattement spatial ; débit à l'exutoire "
+                   "du pixel, sans écrêtement ni propagation ; pente locale du MNT de 90 m bornée à [0,001 ; 0,1] ; ni débordement réparti dans la plaine, ni remous, "
+                   "ni réseau pluvial, ni ruissellement diffus hors cours d'eau.\n\n"
+                   "**Limites** : aucune calibration ni validation : les valeurs sont des **ordres de grandeur** à confronter aux cartes d'aléa et aux crues "
+                   "observées. Le jeu HAND est communautaire (Donchyts et al., 2016, vers 2017), sans documentation de bande ni d'unité : à confirmer par le "
+                   "diagnostic ; sans HAND lisible, seule la hauteur dans le chenal est fournie. La pluie ERA5-Land (≈ 11 km) sous-estime les pluies courtes intenses.\n\n"
+                   "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+                   + refs_md("scscn", "kirpich", "manning", "andreadis", "hand", "gcn250", "merit", "gee"),
+                   wide=True, label_style="font-size:.875rem")
+        got_r = st.session_state.get("rr_result")
+        if not got_r or got_r[0] != name:
+            st.caption("Calculez d'abord les pluies de période de retour (bloc précédent) pour ce même fichier de points.")
+            return
+        base = got_r[2]
+        c1, c2, c3 = st.columns(3)
+        dur = c1.selectbox("Durée de pluie (h)", list(rf.DURATIONS_H), index=list(rf.DURATIONS_H).index(24), key="dp_dur")
+        per = c2.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (10, 100) if T in rf.RETURN_PERIODS], key="dp_per")
+        man = c3.number_input("Coefficient de Manning n", 0.01, 0.2, dp.MANNING_N, 0.005, key="dp_n")
+        lat_c, lon_c = got_r[4] if len(got_r) > 4 else (None, None)
+        if not lat_c:
+            lat_c, lon_c = st.session_state.get("rr_cols", (None, None))
+        if st.button("Calculer la hauteur d'eau indicative", key="dp_go", disabled=not per or not lat_c):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                with st.spinner("Lecture de CN, aire drainée, pente et HAND, puis calcul…"):
+                    res_, summ_ = dp.estimate(base, lat_c, lon_c, ee_p, ee_a, int(dur), per, float(man),
+                                              on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                st.session_state["dp_result"] = (name, res_, summ_)
+            except (dp.TileError, ValueError) as e:
+                st.error(f"Hauteur d'eau : {e}")
+            bar.empty()
+        if st.button("Diagnostic HAND", key="dp_diag"):
+            ee_p, ee_a = _ee_credentials()
+            with st.spinner("Lecture du jeu HAND…"):
+                st.session_state["dp_diag"] = dp.diagnose(ee_p, ee_a)
+        if st.session_state.get("dp_diag"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["dp_diag"]), hide_index=True)
+        got = st.session_state.get("dp_result")
+        if not got or got[0] != name:
+            return
+        _, res_, summ_ = got
+        if not summ_["hand"]:
+            st.warning("Jeu HAND illisible : seule la hauteur dans le chenal est calculée, la hauteur au point est vide.")
+        m = st.columns(3)
+        m[0].metric("Points", summ_["points"])
+        m[1].metric("Hors terre / couverture", summ_["hors_terre"])
+        m[2].metric("Lots en échec", summ_["echecs"])
+        new_cols = [c for c in res_.columns if c.startswith(dp.RISK + "_")]
+        _cross_table(res_, new_cols, res_[dp.STATUS] == "ok", "dp_tbl", "Seulement les points calculés")
+        st.download_button("Télécharger les hauteurs (CSV)", _csv_bytes(res_), "catmap_hauteur_indicative.csv", "text/csv", key="dp_dl")
+        st.caption("Hauteurs INDICATIVES (m), non validées. Sources : ERA5-Land, MERIT Hydro, GCN250, HAND communautaire via Google Earth Engine "
+                   "(utilisation non commerciale au regard de l'abonnement). Vérifiez les conditions de réutilisation.")
+
+
 def _ruissellement_section():
     st.subheader("Ruissellement : susceptibilité par point")
     st.markdown("Indice de **susceptibilité** au ruissellement pluvial de chaque point, croisant trois cartes de même poids : **production**, "
@@ -3727,6 +3792,8 @@ def _ruissellement_section():
             _stretch(st.dataframe, pd.DataFrame(st.session_state["rs_diag"]), hide_index=True)
         st.caption("Le tableau n'affiche jamais la clé du compte de service.")
     _rain_return_section(df, lat_c, lon_c, zone, name)
+    st.session_state["rr_cols"] = (lat_c, lon_c)
+    _depth_section(name)
     if st.button("Estimer la susceptibilité", type="primary", key="rs_go"):
         ee_p, ee_a = _ee_credentials()
         bar = st.progress(0.0)
