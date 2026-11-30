@@ -89,6 +89,18 @@ REFS = {
                "*Scientific Data*, 6, 145 (numéros de courbe SCS à 250 m ; licence CC BY 4.0)."],
     "gee": ["Gorelick, N., et al. (2017). Google Earth Engine: planetary-scale geospatial analysis for everyone. *Remote Sensing of Environment*, "
             "202, 18-27."],
+    "scscn": ["USDA-NRCS. *National Engineering Handbook, Part 630 Hydrology*, chapitre 10 (Estimation of direct runoff from storm rainfall : méthode du "
+              "numéro de courbe) et chapitre 16 (Hydrographs : hydrogramme unitaire triangulaire, débit de pointe)."],
+    "kirpich": ["Kirpich, Z. P. (1940). Time of concentration of small agricultural watersheds. *Civil Engineering*, 10(6), 362.",
+                "Hack, J. T. (1957). *Studies of longitudinal stream profiles in Virginia and Maryland*. U.S. Geological Survey Professional Paper 294-B "
+                "(longueur du cours d'eau L = 1,4 A^0,6)."],
+    "manning": ["Chow, V. T. (1959). *Open-Channel Hydraulics*. McGraw-Hill, New York (formule de Manning ; coefficients de rugosité)."],
+    "andreadis": ["Andreadis, K. M., Schumann, G. J.-P., & Pavelsky, T. (2013). A simple global river bankfull width and depth database. *Water Resources "
+                  "Research*, 49, 7164–7168 (relation largeur-débit ; coefficients utilisés par CatMap à vérifier dans l'article)."],
+    "hand": ["Nobre, A. D., et al. (2011). Height Above the Nearest Drainage, a hydrologically relevant new terrain model. *Journal of Hydrology*, 404, "
+             "13–29.",
+             "Donchyts, G., et al. (2016). Global 30 m height above the nearest drainage. *EGU General Assembly 2016* (jeu communautaire Earth Engine "
+             "users/gena/GlobalHAND, CC BY 4.0 ; bande et unité non documentées)."],
     "aal": ["Principe de la perte annuelle moyenne : intégration de la perte par rapport à la probabilité annuelle de dépassement "
             "(méthode des trapèzes entre les périodes de retour retenues, sans extrapolation) ; voir par exemple Grossi, P., & Kunreuther, H. (2005), "
             "*Catastrophe Modeling: A New Approach to Managing Risk*, Springer."],
