@@ -96,7 +96,11 @@ REFS = {
                 "(longueur du cours d'eau L = 1,4 A^0,6)."],
     "manning": ["Chow, V. T. (1959). *Open-Channel Hydraulics*. McGraw-Hill, New York (formule de Manning ; coefficients de rugosité)."],
     "andreadis": ["Andreadis, K. M., Schumann, G. J.-P., & Pavelsky, T. (2013). A simple global river bankfull width and depth database. *Water Resources "
-                  "Research*, 49, 7164–7168 (relation largeur-débit ; coefficients utilisés par CatMap à vérifier dans l'article)."],
+                  "Research*, 49, 7164–7168 (largeur w = 7,2 Q^0,5 et profondeur d = 0,27 Q^0,3 de plein bord ; Q = débit de pointe annuel moyen ≈ période de "
+                  "retour 2 ans ; MAE de largeur de 25 à 62 % selon les fleuves, meilleure pour les chenaux uniques).",
+                  "Moody, J. A., & Troutman, B. M. (2002). Characterization of the spatial variability of channel morphology. *Earth Surface Processes and "
+                  "Landforms*, 27, 1251–1266 (relations puissance largeur-débit et profondeur-débit citées par Andreadis et al. ; référence non consultée "
+                  "par CatMap, à vérifier)."],
     "hand": ["Nobre, A. D., et al. (2011). Height Above the Nearest Drainage, a hydrologically relevant new terrain model. *Journal of Hydrology*, 404, "
              "13–29.",
              "Donchyts, G., et al. (2016). Global 30 m height above the nearest drainage. *EGU General Assembly 2016* (jeu communautaire Earth Engine "
