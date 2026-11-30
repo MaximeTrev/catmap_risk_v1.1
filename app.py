@@ -51,6 +51,7 @@ from catmap import copernicus as cop
 from catmap import runoff as rs
 from catmap import rainfall as rf
 from catmap import depth as dp
+from catmap import stagnation as sg
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -3124,13 +3125,107 @@ def _fh_damage_panel(df, name, hazards, ensure):
 
 
 _HAZARDS = {
-    "debordement": {"label": "Débordement de cours d'eau", "rps": fhz.RPS, "result": "fh_result", "col": lambda r: fhz.column_name(r, "raw")},
+    "debordement": {"label": "Débordement de cours d'eau", "rps": fhz.RPS, "result": "fh_result", "col": lambda r: _fh_col(r)},
     "submersion": {"label": "Submersion marine", "rps": coast.RPS, "result": "cs_result", "col": lambda r: coast.column_name(r)},
 }
 
 
 def _rp_fmt(r):
     return f"RP{r}"
+
+
+def _fh_col(r):
+    """Colonne de hauteur de débordement utilisée par les dommages : valeur croisée JRC / CatMap si elle existe, sinon JRC."""
+    got = st.session_state.get("fh_result")
+    c = dp.cross_columns(r)[0]
+    if st.session_state.get("fh_use_cross") and got and c in got[2].columns:
+        return c
+    return fhz.column_name(r, "raw")
+
+
+def _flood_hydro_section(df, lat_c, lon_c, name):
+    """Débordement : méthode hydrologique CatMap (SCS-CN, hydrogramme, Manning, HAND) et croisement avec JRC / GloFAS."""
+    with st.expander("Débordement : méthode hydrologique CatMap et croisement avec JRC (ordre de grandeur, à valider)"):
+        _help_line("Méthode, hypothèses, intérêt des deux méthodes et références",
+                   "**Méthode CatMap** : pluie de période de retour (ERA5-Land, GEV) → lame ruisselée par SCS-CN (GCN250) → débit de pointe par l'hydrogramme triangulaire "
+                   "SCS (aire drainée MERIT Hydro, maximum dans 1 km autour du point pour viser le cours d'eau voisin ; Kirpich, Hack) → hauteur dans le chenal par "
+                   "Manning (chenal large, largeur W = 7,2 Q^0,5 de Moody et Troutman 2002 reprise par Andreadis et al. 2013, établie pour le débit de plein bord "
+                   "≈ crue de période de retour 2 ans et appliquée ici à toute période sans validation ; n réglable) → hauteur au point = max(0, hauteur du chenal − HAND), "
+                   "HAND = hauteur au-dessus du drainage le plus proche (jeu communautaire sans documentation de bande ni d'unité, à confirmer par le diagnostic).\n\n"
+                   "**Hypothèses** : pluie uniforme sur le bassin, de même période de retour que le débit, sans abattement spatial ; ni propagation, ni écrêtement, ni "
+                   "débordement réparti dans la plaine, ni remous.\n\n"
+                   "**Intérêt d'utiliser les deux méthodes** : (1) *couverture* : JRC / GloFAS ne modélise pas les bassins de moins de 500 km², où un point vaut 0 ou rien ; "
+                   "la méthode CatMap donne un ordre de grandeur sur ces petits cours d'eau ; (2) *fiabilité* : sur les grands cours d'eau, JRC est une simulation "
+                   "hydrodynamique à 90 m, plus fiable que cette chaîne simplifiée ; (3) *contrôle* : où les deux existent, leur écart indique l'incertitude ; "
+                   "(4) *cohérence* avec la hauteur de ruissellement (mêmes pluie, CN et état du sol).\n\n"
+                   "**Croisement** : par période de retour commune aux deux méthodes (JRC raisonne en débit, CatMap en pluie : même période, pas strictement la même crue). "
+                   "Il y a doublon seulement si les deux hauteurs sont > 0 ; la valeur est alors le maximum (prudent), la moyenne ou celle de JRC ; si une seule est "
+                   "> 0, elle est retenue. « Garder les deux » ne fusionne rien.\n\n"
+                   "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+                   + refs_md("scscn", "kirpich", "manning", "andreadis", "hand", "gcn250", "merit", "era5land", "gev", "jrc_flood", "gee"),
+                   wide=True, label_style="font-size:.875rem")
+        c1, c2, c3, c4 = st.columns(4)
+        dur = c1.selectbox("Durée de pluie (h)", list(rf.DURATIONS_H), index=list(rf.DURATIONS_H).index(24), key="fhh_dur")
+        per = c2.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (10, 50, 100) if T in rf.RETURN_PERIODS], key="fhh_per")
+        man = c3.number_input("Coefficient de Manning n", 0.01, 0.2, dp.MANNING_N, 0.005, key="fhh_n")
+        kind = c4.radio("Zone des pluies", ["basin", "window"], key="fhh_zone", format_func=lambda k: {"basin": "Bassin HydroBASINS", "window": "Fenêtre"}[k])
+        if kind == "basin":
+            zone = {"kind": "basin", "level": int(st.selectbox("Niveau de bassin", list(rs.BASIN_LEVELS), index=list(rs.BASIN_LEVELS).index(rs.DEFAULT_LEVEL),
+                                                               key="fhh_level"))}
+        else:
+            zone = {"kind": "window", "radius_km": float(st.selectbox("Rayon (km)", list(rs.WINDOW_KM), index=1, key="fhh_radius"))}
+        st.caption("Nécessite que les assets annuels de pluie ERA5-Land soient prêts (Ruissellement, préparation des données).")
+        if st.button("Calculer le débordement par la méthode hydrologique", key="fhh_go", disabled=not per):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                with st.spinner("Pluies de période de retour puis hauteurs…"):
+                    rain, _ = rf.estimate(df, lat_c, lon_c, zone, ee_p, ee_a, periods=per, on_progress=lambda i, n: bar.progress(min(1.0, 0.5 * i / max(1, n))))
+                    res_, summ_ = dp.estimate(rain, lat_c, lon_c, ee_p, ee_a, int(dur), per, float(man),
+                                              on_progress=lambda i, n: bar.progress(min(1.0, 0.5 + 0.5 * i / max(1, n))))
+                st.session_state["fh_hydro"] = (name, len(df), res_, summ_)
+            except (dp.TileError, rf.TileError, ValueError) as e:
+                st.error(f"Débordement hydrologique : {e}")
+            bar.empty()
+        if st.button("Diagnostic HAND", key="fhh_diag"):
+            ee_p, ee_a = _ee_credentials()
+            with st.spinner("Lecture du jeu HAND…"):
+                st.session_state["fhh_diag"] = dp.diagnose(ee_p, ee_a)
+        if st.session_state.get("fhh_diag"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["fhh_diag"]), hide_index=True)
+        got = st.session_state.get("fh_hydro")
+        if not got or got[0] != name or got[1] != len(df):
+            return
+        _, _, res_, summ_ = got
+        if not summ_["hand"]:
+            st.warning("Jeu HAND illisible : seule la hauteur dans le chenal est calculée, la hauteur au point est vide.")
+        m = st.columns(3)
+        m[0].metric("Points", summ_["points"])
+        m[1].metric("Hors terre / couverture", summ_["hors_terre"])
+        m[2].metric("Lots en échec", summ_["echecs"])
+        hyd_cols = [c for c in res_.columns if c.startswith("debordement_")]
+        _cross_table(res_, hyd_cols, res_[dp.STATUS] == "ok", "fhh_tbl", "Seulement les points calculés")
+        st.markdown("**Croisement avec JRC / GloFAS**")
+        fh = st.session_state.get("fh_result")
+        if not fh or fh[0] != name or fh[1] != len(df):
+            st.caption("Lancez d'abord l'estimation JRC / GloFAS (bouton principal de l'onglet, avec le type de donnée « raw ») pour croiser les deux méthodes.")
+            return
+        mode = st.radio("Valeur retenue en cas de doublon", list(dp.CROSS_MODES), key="fhh_mode", format_func=lambda k: dp.CROSS_MODES[k])
+        if st.button("Appliquer le croisement", key="fhh_cross"):
+            if "raw" not in fh[5]:
+                st.error("L'estimation JRC doit contenir le type « raw » (hauteur d'eau en m).")
+            else:
+                add = [c for c in res_.columns if c.startswith("debordement_") and c not in fh[2].columns]
+                base = pd.concat([fh[2].drop(columns=[c for c in fh[2].columns if c.startswith("debordement_RP") and c.endswith(("_croise", "_source"))]),
+                                  res_[add]], axis=1)
+                common = [T for T in rf.RETURN_PERIODS if f"debordement_RP{T}_raw" in base.columns and dp.col("eau", T) in base.columns]
+                crossed = dp.cross(base, common, mode)
+                st.session_state["fh_result"] = (fh[0], fh[1], crossed, fh[3], fh[4], fh[5])
+                st.session_state["fh_use_cross"] = mode != "both"
+                st.session_state.pop("ex_dmg_result", None)
+                st.success("Croisement appliqué" + (f" pour les périodes communes : {', '.join(map(str, common))}." if common else " : aucune période commune aux deux méthodes."))
+        st.caption("Les colonnes CatMap, JRC, croisée (`debordement_RP*_croise`) et source (`_source`) sont ajoutées au tableau de l'aléa ; les dommages utilisent la "
+                   "valeur croisée quand elle existe (sinon JRC).")
 
 
 def _exposition_section():
@@ -3200,6 +3295,8 @@ def _exposition_section():
                     p["proj"] = st.selectbox("Percentile de projection du niveau de la mer", ["5", "50", "95"], index=1, key="cs_proj",
                                              format_func=lambda x: {"5": "5 % (bas)", "50": "50 % (médian)", "95": "95 % (haut)"}[x])
             params[k] = p
+    if "debordement" in sel:
+        _flood_hydro_section(df, lat_c, lon_c, name)
     with st.expander("Diagnostic des sources (à lancer en cas de problème)"):
         if "debordement" in sel:
             st.markdown("**JRC / GloFAS (débordement)**")
@@ -3630,68 +3727,75 @@ def _rain_return_section(df, lat_c, lon_c, zone, name):
                    "Engine (utilisation non commerciale au regard de l'abonnement). Vérifiez les conditions de réutilisation.")
 
 
-def _depth_section(name):
-    """Phase 3 : hauteur d'eau indicative (SCS-CN, hydrogramme SCS, Manning, HAND), à partir des pluies de l'étape 2."""
-    with st.expander("Hauteur d'eau indicative (ordre de grandeur, à valider)"):
+def _stagnation_section(name):
+    """Hauteur d'eau de ruissellement par bilan de volume au point, à partir des pluies de période de retour de l'étape 2."""
+    with st.expander("Hauteur d'eau de ruissellement (bilan de volume, ordre de grandeur à valider)"):
         _help_line("Méthode, hypothèses et références",
-                   "**Chaîne** : pluie de période de retour T (étape précédente) → lame ruisselée par **SCS-CN** (numéro de courbe GCN250, condition d'humidité "
-                   "moyenne ; Ia = 0,2 S) → débit de pointe par l'**hydrogramme unitaire triangulaire SCS** (aire drainée MERIT Hydro, maximum dans 1 km autour du "
-                   "point pour viser le cours d'eau voisin ; temps de concentration de Kirpich, longueur du cours d'eau par la loi de Hack) → hauteur dans le chenal "
-                   "par **Manning** (chenal large, largeur W = 7,2 Q^0,5 de Moody et Troutman, 2002, reprise par Andreadis et al., 2013, établie pour le débit de plein bord ≈ crue de période de retour 2 ans et appliquée ici à toute période de retour sans validation ; rivières à chenal unique ; n réglable) → hauteur au point "
-                   "= max(0, hauteur du chenal − **HAND**), HAND = hauteur au-dessus du drainage le plus proche.\n\n"
-                   "**Hypothèses** : pluie uniforme sur le bassin, de même période de retour que le débit, sans facteur d'abattement spatial ; débit à l'exutoire "
-                   "du pixel, sans écrêtement ni propagation ; pente locale du MNT de 90 m bornée à [0,001 ; 0,1] ; ni débordement réparti dans la plaine, ni remous, "
-                   "ni réseau pluvial, ni ruissellement diffus hors cours d'eau.\n\n"
-                   "**Limites** : aucune calibration ni validation : les valeurs sont des **ordres de grandeur** à confronter aux cartes d'aléa et aux crues "
-                   "observées. Le jeu HAND est communautaire (Donchyts et al., 2016, vers 2017), sans documentation de bande ni d'unité : à confirmer par le "
-                   "diagnostic ; sans HAND lisible, seule la hauteur dans le chenal est fournie. La pluie ERA5-Land (≈ 11 km) sous-estime les pluies courtes intenses.\n\n"
+                   "**Principe** : pour un point, une période de retour T et la durée D de la pluie (la « fin de la pluie » est pour l'instant la fin de D), "
+                   "CatMap calcule le volume d'eau reçu, ce qui en sort, et la hauteur restante sur la surface de la maille.\n\n"
+                   "**1. Lame ruisselée** : SCS-CN (numéro de courbe GCN250, condition moyenne), avec au choix la condition sèche ou saturée du sol (formules de conversion "
+                   "de NEH-630 ch. 10).\n\n"
+                   "**2. Volume reçu** = lame × aire amont MERIT Hydro × f. f est la part de l'aire amont qui passe par la maille : MERIT n'a qu'un sens d'écoulement par pixel "
+                   "alors que l'eau se répartit sur plusieurs chenaux. CatMap prend f = 0,25 + 0,25 × score de géomorphon de Barjot et al. (2023) (0 à 3), "
+                   "hypothèse de CatMap sans référence : vallée ou fosse 1, creux ou bas de versant 0,75, plat, épaulement ou éperon 0,5, pente, crête ou sommet 0,25.\n\n"
+                   "**3. Arrivée** : hydrogramme triangulaire SCS (temps de concentration de Kirpich, longueur de Hack), tronqué à la fin de D.\n\n"
+                   "**4. Évacuation** : écoulement en nappe de Manning hors de la maille (largeur de sortie réglable, 90 m par défaut ; n selon l'occupation du sol "
+                   "WorldCover, ordres de grandeur de TR-55) ; le bilan est résolu dans le temps jusqu'à la fin de D. Capacité de réseau pluvial optionnelle.\n\n"
+                   "**5. Masque** : après le calcul, les points dans un lit de cours d'eau ou un plan d'eau permanent (largeur MERIT > 0 ou occurrence JRC ≥ seuil) "
+                   "sont vidés : ils relèvent du débordement.\n\n"
+                   "**Limites** : une maille qui évacue librement ne retient presque rien : la hauteur est surtout de l'écoulement en nappe, pas de la stagnation en "
+                   "cuvette, que le MNT mondial (90 m) ne décrit pas. Forte dépendance à la largeur de sortie et à n. Ni réseau pluvial réel, ni évacuation après la "
+                   "fin de D. Ordre de grandeur, non validé.\n\n"
                    "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
-                   + refs_md("scscn", "kirpich", "manning", "andreadis", "hand", "gcn250", "merit", "gee"),
+                   + refs_md("scscn", "kirpich", "tr55", "barjot", "gcn250", "merit", "worldcover", "gsw", "gee"),
                    wide=True, label_style="font-size:.875rem")
         got_r = st.session_state.get("rr_result")
         if not got_r or got_r[0] != name:
             st.caption("Calculez d'abord les pluies de période de retour (bloc précédent) pour ce même fichier de points.")
             return
-        base = got_r[2]
+        lat_c, lon_c = st.session_state.get("rr_cols", (None, None))
         c1, c2, c3 = st.columns(3)
-        dur = c1.selectbox("Durée de pluie (h)", list(rf.DURATIONS_H), index=list(rf.DURATIONS_H).index(24), key="dp_dur")
-        per = c2.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (10, 100) if T in rf.RETURN_PERIODS], key="dp_per")
-        man = c3.number_input("Coefficient de Manning n", 0.01, 0.2, dp.MANNING_N, 0.005, key="dp_n")
-        lat_c, lon_c = got_r[4] if len(got_r) > 4 else (None, None)
-        if not lat_c:
-            lat_c, lon_c = st.session_state.get("rr_cols", (None, None))
-        if st.button("Calculer la hauteur d'eau indicative", key="dp_go", disabled=not per or not lat_c):
+        dur = c1.selectbox("Durée de pluie D (h)", list(rf.DURATIONS_H), index=list(rf.DURATIONS_H).index(24), key="sg_dur")
+        per = c2.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (10, 100) if T in rf.RETURN_PERIODS], key="sg_per")
+        amc = c3.selectbox("État du sol", list(sg.AMC), index=1, key="sg_amc", format_func=lambda k: sg.AMC[k])
+        c4, c5, c6 = st.columns(3)
+        width = c4.number_input("Largeur de sortie de la maille (m)", 10.0, 1000.0, sg.CELL_M, 10.0, key="sg_w")
+        drain = c5.number_input("Capacité de réseau pluvial (mm/h)", 0.0, 200.0, 0.0, 5.0, key="sg_drain")
+        gmin = c6.number_input("Occurrence d'eau JRC du masque (%)", 1.0, 100.0, float(sg.GSW_MIN_DEFAULT), 5.0, key="sg_gsw")
+        if st.button("Calculer la hauteur d'eau de ruissellement", key="sg_go", disabled=not per or not lat_c):
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
             try:
-                with st.spinner("Lecture de CN, aire drainée, pente et HAND, puis calcul…"):
-                    res_, summ_ = dp.estimate(base, lat_c, lon_c, ee_p, ee_a, int(dur), per, float(man),
+                with st.spinner("Lecture des couches et bilan de volume…"):
+                    res_, summ_ = sg.estimate(got_r[2], lat_c, lon_c, ee_p, ee_a, int(dur), per, amc, float(width), float(drain), float(gmin),
                                               on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
-                st.session_state["dp_result"] = (name, res_, summ_)
-            except (dp.TileError, ValueError) as e:
-                st.error(f"Hauteur d'eau : {e}")
+                st.session_state["sg_result"] = (name, res_, summ_)
+            except (sg.TileError, ValueError) as e:
+                st.error(f"Hauteur de ruissellement : {e}")
             bar.empty()
-        if st.button("Diagnostic HAND", key="dp_diag"):
+        if st.button("Diagnostic des couches", key="sg_diag"):
             ee_p, ee_a = _ee_credentials()
-            with st.spinner("Lecture du jeu HAND…"):
-                st.session_state["dp_diag"] = dp.diagnose(ee_p, ee_a)
-        if st.session_state.get("dp_diag"):
-            _stretch(st.dataframe, pd.DataFrame(st.session_state["dp_diag"]), hide_index=True)
-        got = st.session_state.get("dp_result")
+            with st.spinner("Lecture des jeux de données…"):
+                st.session_state["sg_diag"] = sg.diagnose(ee_p, ee_a)
+        if st.session_state.get("sg_diag"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["sg_diag"]), hide_index=True)
+        got = st.session_state.get("sg_result")
         if not got or got[0] != name:
             return
         _, res_, summ_ = got
-        if not summ_["hand"]:
-            st.warning("Jeu HAND illisible : seule la hauteur dans le chenal est calculée, la hauteur au point est vide.")
-        m = st.columns(3)
+        absent = [k for k, v in summ_["jeux"].items() if not v]
+        if absent:
+            st.warning("Jeu(x) illisible(s), facteur(s) écarté(s) : " + ", ".join(absent) + " (f = 1, n par défaut, masque partiel).")
+        m = st.columns(4)
         m[0].metric("Points", summ_["points"])
-        m[1].metric("Hors terre / couverture", summ_["hors_terre"])
-        m[2].metric("Lots en échec", summ_["echecs"])
-        new_cols = [c for c in res_.columns if c.startswith(dp.RISK + "_")]
-        _cross_table(res_, new_cols, res_[dp.STATUS] == "ok", "dp_tbl", "Seulement les points calculés")
-        st.download_button("Télécharger les hauteurs (CSV)", _csv_bytes(res_), "catmap_hauteur_indicative.csv", "text/csv", key="dp_dl")
-        st.caption("Hauteurs INDICATIVES (m), non validées. Sources : ERA5-Land, MERIT Hydro, GCN250, HAND communautaire via Google Earth Engine "
-                   "(utilisation non commerciale au regard de l'abonnement). Vérifiez les conditions de réutilisation.")
+        m[1].metric("Dans un cours d'eau (masqués)", summ_["en_eau"])
+        m[2].metric("Hors terre / couverture", summ_["hors_terre"])
+        m[3].metric("Lots en échec", summ_["echecs"])
+        new_cols = [c for c in res_.columns if c.startswith(sg.RISK + "_")]
+        _cross_table(res_, new_cols, res_[sg.STATUS] == "ok", "sg_tbl", "Seulement les points calculés")
+        st.download_button("Télécharger les hauteurs (CSV)", _csv_bytes(res_), "catmap_stagnation.csv", "text/csv", key="sg_dl")
+        st.caption("Hauteurs INDICATIVES (m) à la fin de la durée D, non validées. Sources : ERA5-Land, MERIT Hydro, GCN250, WorldCover, Geomorpho90m, JRC "
+                   "Global Surface Water via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
 
 
 def _ruissellement_section():
@@ -3793,7 +3897,7 @@ def _ruissellement_section():
         st.caption("Le tableau n'affiche jamais la clé du compte de service.")
     _rain_return_section(df, lat_c, lon_c, zone, name)
     st.session_state["rr_cols"] = (lat_c, lon_c)
-    _depth_section(name)
+    _stagnation_section(name)
     if st.button("Estimer la susceptibilité", type="primary", key="rs_go"):
         ee_p, ee_a = _ee_credentials()
         bar = st.progress(0.0)
