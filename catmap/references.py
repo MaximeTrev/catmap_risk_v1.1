@@ -105,6 +105,10 @@ REFS = {
              "13–29.",
              "Donchyts, G., et al. (2016). Global 30 m height above the nearest drainage. *EGU General Assembly 2016* (jeu communautaire Earth Engine "
              "users/gena/GlobalHAND, CC BY 4.0 ; bande et unité non documentées)."],
+    "tr55": ["USDA-NRCS (1986). *Urban Hydrology for Small Watersheds*, Technical Release 55 (TR-55), tableau 3-1 : coefficients de Manning pour l'écoulement en nappe "
+             "(ordres de grandeur repris par CatMap par classe d'occupation du sol, à relire)."],
+    "gsw": ["Pekel, J.-F., Cottam, A., Gorelick, N., & Belward, A. S. (2016). High-resolution mapping of global surface water and its long-term changes. "
+            "*Nature*, 540, 418–422 (jeu Earth Engine JRC/GSW1_4, bande occurrence)."],
     "aal": ["Principe de la perte annuelle moyenne : intégration de la perte par rapport à la probabilité annuelle de dépassement "
             "(méthode des trapèzes entre les périodes de retour retenues, sans extrapolation) ; voir par exemple Grossi, P., & Kunreuther, H. (2005), "
             "*Catastrophe Modeling: A New Approach to Managing Risk*, Springer."],
