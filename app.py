@@ -3637,7 +3637,7 @@ def _depth_section(name):
                    "**Chaîne** : pluie de période de retour T (étape précédente) → lame ruisselée par **SCS-CN** (numéro de courbe GCN250, condition d'humidité "
                    "moyenne ; Ia = 0,2 S) → débit de pointe par l'**hydrogramme unitaire triangulaire SCS** (aire drainée MERIT Hydro, maximum dans 1 km autour du "
                    "point pour viser le cours d'eau voisin ; temps de concentration de Kirpich, longueur du cours d'eau par la loi de Hack) → hauteur dans le chenal "
-                   "par **Manning** (chenal large, largeur W = 2,71 Q^0,557 d'après Andreadis et al., 2013, coefficients à vérifier ; n réglable) → hauteur au point "
+                   "par **Manning** (chenal large, largeur W = 7,2 Q^0,5 de Moody et Troutman, 2002, reprise par Andreadis et al., 2013, établie pour le débit de plein bord ≈ crue de période de retour 2 ans et appliquée ici à toute période de retour sans validation ; rivières à chenal unique ; n réglable) → hauteur au point "
                    "= max(0, hauteur du chenal − **HAND**), HAND = hauteur au-dessus du drainage le plus proche.\n\n"
                    "**Hypothèses** : pluie uniforme sur le bassin, de même période de retour que le débit, sans facteur d'abattement spatial ; débit à l'exutoire "
                    "du pixel, sans écrêtement ni propagation ; pente locale du MNT de 90 m bornée à [0,001 ; 0,1] ; ni débordement réparti dans la plaine, ni remous, "
