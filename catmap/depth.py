@@ -30,7 +30,7 @@ from . import coastalhazard as ch
 from . import rainfall as rf
 from . import runoff as rs
 
-RISK = "hauteur"
+RISK = "debordement"
 TileError = ch.TileError
 HAND_ASSET = "users/gena/GlobalHAND/90m-global/hand-1000"     # Image ; bande et unité non documentées
 HAND_FALLBACKS = ("users/gena/GlobalHAND/30m/hand-1000",)
@@ -39,14 +39,16 @@ MANNING_N = 0.05
 SLOPE_BOUNDS = (0.001, 0.1)
 CHUNK = 200
 WORKERS = 4
-STATUS = "hauteur_statut"
-RAW = {"cn": "hauteur_cn", "upa": "hauteur_aire_km2", "slope": "hauteur_pente_chenal", "hand": "hauteur_hand_m", "tc": "hauteur_tc_h"}
+STATUS = "debordement_hydro_statut"
+RAW = {"cn": "debordement_hydro_cn", "upa": "debordement_hydro_aire_km2", "slope": "debordement_hydro_pente", "hand": "debordement_hydro_hand_m",
+       "tc": "debordement_hydro_tc_h"}
 
 
-def col(kind: str, n: int, T: int) -> str:
-    """Noms ``hauteur_d24h_RP100_ruiss_mm`` / ``_debit_m3s`` / ``_chenal_m`` / ``_eau_m``."""
-    suffix = {"ruiss": "ruiss_mm", "debit": "debit_m3s", "chenal": "chenal_m", "eau": "eau_m"}[kind]
-    return f"{RISK}_d{n}h_RP{T}_{suffix}"
+def col(kind: str, T: int) -> str:
+    """``debordement_RP100_hydro`` (hauteur au point, m) ; détails ``_hydro_ruiss_mm`` / ``_hydro_debit_m3s`` / ``_hydro_chenal_m`` (une seule durée de pluie
+    par calcul : elle figure dans le résumé)."""
+    suffix = {"ruiss": "_ruiss_mm", "debit": "_debit_m3s", "chenal": "_chenal_m", "eau": ""}[kind]
+    return f"{RISK}_RP{int(T)}_hydro{suffix}"
 
 
 def scs_runoff_mm(p_mm: float, cn: float) -> float:
@@ -157,7 +159,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
             done += 1
             if on_progress:
                 on_progress(done, len(batches))
-    new = {c: [None] * len(out) for c in list(RAW.values()) + [col(k, duration_h, T) for T in periods for k in ("ruiss", "debit", "chenal", "eau")]}
+    new = {c: [None] * len(out) for c in list(RAW.values()) + [col(k, T) for T in periods for k in ("ruiss", "debit", "chenal", "eau")]}
     status = ["ok"] * len(out)
     n_sea = 0
     for j, idxs in enumerate(keys.values()):
@@ -179,7 +181,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
                 r = point_model(p, v["cn"], v["upr"], v["slope"], hand, duration_h, manning)
                 tc = r["tc"] if r["tc"] is not None else tc
                 for k in ("ruiss", "debit", "chenal", "eau"):
-                    new[col(k, duration_h, T)][i] = r[k]
+                    new[col(k, T)][i] = r[k]
             new[RAW["cn"]][i], new[RAW["upa"]][i], new[RAW["hand"]][i], new[RAW["tc"]][i] = v["cn"], v["upr"], hand, tc
             new[RAW["slope"]][i] = round(min(max(math.tan(math.radians(v["slope"])), SLOPE_BOUNDS[0]), SLOPE_BOUNDS[1]), 4)
     for i in range(len(out)):
@@ -225,3 +227,48 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
         except Exception as e:                                  # noqa: BLE001
             add("lecture des valeurs", False, f"{type(e).__name__}: {str(e)[:160]}")
     return rows
+
+
+CROSS_MODES = {"max": "Maximum des deux", "mean": "Moyenne des deux", "jrc": "JRC prioritaire (CatMap si JRC = 0 ou absent)", "both": "Garder les deux (sans fusion)"}
+
+
+def cross_columns(T: int) -> tuple:
+    return f"{RISK}_RP{int(T)}_croise", f"{RISK}_RP{int(T)}_source"
+
+
+def cross(df: pd.DataFrame, periods: list, mode: str = "max", jrc_kind: str = "raw") -> pd.DataFrame:
+    """Croise, pour chaque période de retour présente dans les deux méthodes, la hauteur JRC (``debordement_RP{T}_raw``) et la hauteur CatMap
+    (``debordement_RP{T}_hydro``). Un point n'a un doublon que si les deux valent plus de 0 ; il n'y a alors fusion selon ``mode`` ; si une seule est
+    positive, elle est retenue ; sinon 0 (une des deux est 0) ou vide. ``both`` ne crée aucune colonne fusionnée."""
+    if mode not in CROSS_MODES:
+        raise ValueError("mode de croisement inconnu.")
+    out = df.copy()
+    if mode == "both":
+        return out
+    for T in periods:
+        cj, ch_ = f"{RISK}_RP{int(T)}_{jrc_kind}", col("eau", T)
+        if cj not in out.columns or ch_ not in out.columns:
+            continue
+        j = pd.to_numeric(out[cj], errors="coerce")
+        h = pd.to_numeric(out[ch_], errors="coerce")
+        val, src = [], []
+        for a, b in zip(j, h):
+            pa, pb = pd.notna(a) and a > 0, pd.notna(b) and b > 0
+            if pa and pb:
+                if mode == "max":
+                    val.append(max(a, b)), src.append("JRC et CatMap (max)")
+                elif mode == "mean":
+                    val.append((a + b) / 2), src.append("JRC et CatMap (moyenne)")
+                else:
+                    val.append(a), src.append("JRC (prioritaire)")
+            elif pa:
+                val.append(a), src.append("JRC")
+            elif pb:
+                val.append(b), src.append("CatMap")
+            elif pd.notna(a) or pd.notna(b):
+                val.append(0.0), src.append("aucune inondation")
+            else:
+                val.append(None), src.append("sans donnée")
+        c_val, c_src = cross_columns(T)
+        out[c_val], out[c_src] = val, src
+    return out
