@@ -4940,8 +4940,8 @@ def _grele_damage(res):
 
 def _secheresse_section():
     st.subheader("Sécheresse (retrait-gonflement des argiles)")
-    st.markdown("Aléa d'humidité du sol **mondial** (ERA5-Land) et susceptibilité du terrain (argile, arbres, pente). Pas de taux de dommage pour l'instant. Même logique que les "
-                "autres onglets : colonnes `secheresse_niveau_sswi_RP10`, `secheresse_intensite_swi_RP10`, `secheresse_variation_sswi_RP10`, `secheresse_susceptibilite`.")
+    st.markdown("Aléa d'humidité du sol **mondial** (ERA5-Land) et caractéristiques du terrain (argile, arbres, pente). Pas de taux de dommage pour l'instant. Même logique que les "
+                "autres onglets : colonnes `secheresse_niveau_sswi_RP10`, `secheresse_intensite_swi_RP10`, `secheresse_variation_sswi_RP10`, `secheresse_argile_classe`, `secheresse_aggravant`.")
     df, lat_c, lon_c, name = _points_input("sc_")
     if df is None:
         return
@@ -4973,14 +4973,18 @@ def _secheresse_section():
     c3, c4, c5 = st.columns(3)
     depth = c3.selectbox("Couches de sol", list(dg.DEPTHS), key="sc_depth", format_func=lambda k: dg.DEPTH_LABEL[k])
     kk = c4.selectbox("Échelle de temps (mois)", [1, 2, 3, 4, 6, 12], index=2, key="sc_k")
-    ref_end = c5.number_input("Fin de la période de référence (50 ans)", dg.START_YEAR + dg.REF_YEARS - 1, dg.END_YEAR, dg.END_YEAR, 1, key="sc_ref")
+    c5a, c5b = c5.columns(2)
+    ref_n = c5a.selectbox("Durée de référence (ans)", list(dg.REF_CHOICES), index=list(dg.REF_CHOICES).index(dg.REF_YEARS), key="sc_refn",
+                          help="Série sur laquelle l'indice est normalisé et la loi GEV ajustée. 50 ans : fenêtre de CatNat et de Vidal et al. (2010) ; 30 ans : minimum de l'ajustement ; "
+                               "75 ans : toute la série ERA5-Land utilisée (1951-2025).")
+    ref_end = c5b.number_input("Fin de la période", dg.START_YEAR + int(ref_n) - 1, dg.END_YEAR, dg.END_YEAR, 1, key="sc_ref")
     c6, c7, c8 = st.columns(3)
     pct = _num_help(c6, "Percentile du seuil (intensité)", "Seuil de l'intensité cumulée : percentile de l'indice sur la période de référence. Barthelemy et al. (2024) testent 1 à 50 ; "
                     "les seuils bas ciblent les sécheresses rares.", min_value=1.0, max_value=50.0, value=20.0, step=1.0, key="sc_pct")
     win = _num_help(c7, "Fenêtre de la variation (mois)", "Durée sur laquelle on cherche la chute maximale de l'indice (12 = un cycle annuel).", min_value=2, max_value=24, value=12, step=1,
                     key="sc_win")
     rps = c8.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (2, 10, 50) if T in rf.RETURN_PERIODS], key="sc_rps")
-    st.markdown("**Susceptibilité du terrain**")
+    st.markdown("**Terrain : argile et facteurs aggravants**")
     _help_line("Argile : OpenLandMap ou SoilGrids", "Teneur en argile moyenne 0–100 cm. **OpenLandMap** (250 m, % kg/kg, 6 profondeurs 0 à 200 cm, CC-BY-SA 4.0) et **SoilGrids 2.0** "
                "(ISRIC ; 250 m, g/kg, CC BY 4.0) sont mondiaux ; les deux sont des cartes **modélisées** (apprentissage automatique sur des profils de sol), pas des mesures.\n\n"
                "*Avantages* : couverture mondiale, même résolution. SoilGrids fournit des intervalles d'incertitude (non utilisés ici) ; OpenLandMap a une profondeur standard plus simple à "
@@ -4994,8 +4998,7 @@ def _secheresse_section():
     t1, t2, t3 = d2.columns(3)
     thr = (t1.number_input("Seuil classe 1 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[0], 1.0, key="sc_t1"), t2.number_input("Seuil classe 2 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[1], 1.0,
            key="sc_t2"), t3.number_input("Seuil classe 3 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[2], 1.0, key="sc_t3"))
-    _help_line("Facteurs aggravants : arbres et pente", "Chaque facteur ajoute 1 au score de susceptibilité **seulement si l'argile est déjà présente** (classe ≥ 1), comme tu l'as demandé ; "
-               "ce sont des hypothèses de CatMap (aucun poids publié trouvé).\n\n**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H autour du point. "
+    _help_line("Facteurs aggravants : arbres et pente", "Chaque facteur est fourni en colonne **1 (aggravant) / 0** ; `secheresse_aggravant` vaut 1 si l'un ou l'autre l'est. Ils ne modifient pas la classe d'argile : le croisement avec l'aléa et l'argile viendra avec le calcul du risque. Ce sont des hypothèses de CatMap (aucun poids publié trouvé).\n\n**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H autour du point. "
                "*Règle trouvée* (DGALN, 2004) : l'arbre doit être à au moins **1 H** du bâtiment pour un arbre isolé et **1,5 H pour une haie** (H = hauteur adulte), sauf écran antiracines de 2 m. "
                "Le facteur 1,5 vaut donc pour les haies, pas pour les arbres isolés. *Limites* : H est une valeur unique supposée (aucune carte de hauteur n'est utilisée) ; WorldCover ne "
                "distingue ni arbre isolé ni haie ; les arbres sont des surfaces de 10 m, pas des individus ; Barthelemy et al. (2024) évoquent l'effet des racines sans le quantifier.\n\n"
@@ -5016,7 +5019,7 @@ def _secheresse_section():
         bar = st.progress(0.0)
         try:
             with st.spinner("Lecture des séries d'humidité du sol et des couches argile, arbres, pente…"):
-                res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), int(ref_end), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
+                res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), int(ref_end), int(ref_n), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
                                           float(th), float(tfac), float(tsh), float(sth), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
             st.session_state["sc_result"] = (name, res_, summ_, lat_c, lon_c)
         except (dg.TileError, ValueError) as e:
@@ -5066,7 +5069,7 @@ def _secheresse_section():
         _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_cal"]), hide_index=True)
         st.caption("Plus l'AUC et le Spearman sont élevés, plus le jeu reproduit la carte BRGM. Reportez les « seuils appariés » dans les seuils de classe ci-dessus si vous les retenez. "
                    "Sans point en France ou si Géorisques ne répond pas (valeur de `gr_argiles` non reconnue), le tableau reste vide.")
-    st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × susceptibilité "
+    st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
 
 
