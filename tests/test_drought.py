@@ -184,6 +184,18 @@ class TestNationalCalibration(unittest.TestCase):
         self.assertTrue(any("429" in r["valeur"] for r in rows))
         self.assertTrue(any("classe 3" in r["valeur"] for r in rows))
 
+    def test_rga_arcgis(self):
+        from catmap import georisques as gr
+        self.assertEqual(gr.rga_text({"features": [{"attributes": {"ALEA": "Moyen", "NIVEAU": 2}}, {"attributes": {"ALEA": "Faible", "NIVEAU": 1}}]})[0], "Exposition moyenne")
+        self.assertEqual(gr.rga_text({"features": [{"attributes": {"ALEA": "Fort"}}]})[0], "Exposition forte")
+        self.assertIn("nulle", gr.rga_text({"features": []})[0])
+        self.assertIn("erreur", gr.rga_text({"error": {"message": "boom"}})[1])
+        with mock.patch.object(gr, "_get", return_value=({"features": [{"attributes": {"ALEA": "Fort"}}]}, "", 200)):
+            v, e, _ = gr.query_dataset(gr.BY_KEY["argiles"], 43.4, 1.3, 1000)
+        self.assertEqual(v, {"gr_argiles": "Exposition forte"})
+        self.assertEqual(dr.brgm_class(v["gr_argiles"]), 3)
+        self.assertEqual(dr.brgm_class("Exposition nulle (hors zones cartographiées)"), 0)
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
