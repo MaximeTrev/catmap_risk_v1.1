@@ -5250,6 +5250,22 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
             st.download_button("Télécharger le résultat avec le risque RGA (CSV)", _csv_bytes(o[1]), "catmap_rga.csv", "text/csv", key="rg_dl")
 
 
+def _clay_calib_note() -> str:
+    """Phrase d'infobulle : accord de chaque jeu d'argile avec la carte BRGM, lu dans data/clay_calibration.json (vide s'il n'existe pas)."""
+    cal = dg.load_calibration()
+    srcs = (cal or {}).get("sources") or {}
+    parts = []
+    for k, lab in (("ol", "OpenLandMap"), ("sg", "SoilGrids"), ("mean", "moyenne des deux")):
+        v = srcs.get(k) or {}
+        if v.get("spearman") is not None and v.get("auc") is not None:
+            parts.append(f"{lab} : Spearman {v['spearman']:.2f}, AUC {v['auc']:.2f}")
+    if not parts:
+        return ""
+    return (f"\n\n**Accord avec la carte BRGM** ({cal.get('n')} points tirés en France, calibrage du {cal.get('date', '')}) : " + " ; ".join(parts) +
+            ". Plus Spearman et AUC (classe moyenne ou forte contre nulle ou faible) sont proches de 1, mieux le jeu suit la carte. Le lien reste faible : l'argile seule distingue mal "
+            "les classes nulle et faible (médianes d'argile voisines), car la carte BRGM décrit surtout la géologie. Ce chiffre vaut pour la France.")
+
+
 def _secheresse_section():
     st.subheader("Sécheresse (retrait-gonflement des argiles)")
     st.markdown("Aléa d'humidité du sol **mondial** (ERA5-Land) et caractéristiques du terrain (argile, arbres, pente). Pas de taux de dommage pour l'instant. Même logique que les "
@@ -5303,11 +5319,11 @@ def _secheresse_section():
                "*Avantage* : couverture mondiale ; SoilGrids fournit une incertitude (non utilisée).\n\n"
                "*Limites* : l'argile n'est pas la minéralogie (smectite) qui pilote le gonflement ; 250 m n'est pas l'échelle d'une parcelle ; bandes SoilGrids non documentées "
                "(lues par leur nom, voir le diagnostic).\n\n"
-               "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM.\n\n"
+               "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM." + _clay_calib_note() + "\n\n"
                + refs_themes(("OpenLandMap", ["openlandmap"]), ("SoilGrids", ["soilgrids"]), ("Classes de texture", ["usda"])), wide=True, label_style="font-size:.875rem")
     d1, d2 = st.columns(2)
     with d1:
-        clay_src = _select_help("Source d'argile", "OpenLandMap, SoilGrids ou moyenne des deux.", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
+        clay_src = _select_help("Source d'argile", "OpenLandMap, SoilGrids ou moyenne des deux." + _clay_calib_note(), list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
     calib_thr, calib_origin = dg.thresholds_for(clay_src)
     t1, t2, t3 = d2.columns(3)
     thr = (_num_help(t1, "Seuil classe 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Valeur par défaut : table de calibrage BRGM si elle existe, sinon repère USDA (20 %).",
