@@ -3191,9 +3191,9 @@ def _flood_hydro_section(df, lat_c, lon_c, name):
         if st.button("Diagnostic HAND", key="fhh_diag"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Lecture du jeu HAND…"):
-                st.session_state["fhh_diag"] = dp.diagnose(ee_p, ee_a)
-        if st.session_state.get("fhh_diag"):
-            _stretch(st.dataframe, pd.DataFrame(st.session_state["fhh_diag"]), hide_index=True)
+                st.session_state["fhh_diag_rows"] = dp.diagnose(ee_p, ee_a)
+        if st.session_state.get("fhh_diag_rows"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["fhh_diag_rows"]), hide_index=True)
         got = st.session_state.get("fh_hydro")
         if not got or got[0] != name or got[1] != len(df):
             return
@@ -3783,9 +3783,9 @@ def _stagnation_section(name):
         if st.button("Diagnostic des couches", key="sg_diag"):
             ee_p, ee_a = _ee_credentials()
             with st.spinner("Lecture des jeux de données…"):
-                st.session_state["sg_diag"] = sg.diagnose(ee_p, ee_a)
-        if st.session_state.get("sg_diag"):
-            _stretch(st.dataframe, pd.DataFrame(st.session_state["sg_diag"]), hide_index=True)
+                st.session_state["sg_diag_rows"] = sg.diagnose(ee_p, ee_a)
+        if st.session_state.get("sg_diag_rows"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["sg_diag_rows"]), hide_index=True)
         got = st.session_state.get("sg_result")
         if not got or got[0] != name:
             return
@@ -5040,9 +5040,9 @@ def _secheresse_section():
     if st.button("Diagnostic des données", key="sc_diag"):
         ee_p, ee_a = _ee_credentials()
         with st.spinner("Lecture des jeux de données…"):
-            st.session_state["sc_diag"] = dg.diagnose(ee_p, ee_a)
-    if st.session_state.get("sc_diag"):
-        _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_diag"]), hide_index=True)
+            st.session_state["sc_diag_rows"] = dg.diagnose(ee_p, ee_a)
+    if st.session_state.get("sc_diag_rows"):
+        _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_diag_rows"]), hide_index=True)
     got = st.session_state.get("sc_result")
     if not got or got[0] != name:
         return
@@ -5076,9 +5076,9 @@ def _secheresse_section():
                 r = dg.calibrate(cl, cls)
                 rows.append({"jeu": lab, "points comparés": r["n"], "Spearman": r.get("spearman"), "AUC": r.get("auc"), "médianes par classe (%)": str(r.get("mediane_par_classe", "")),
                              "seuils appariés (%)": str(r.get("seuils_apparies", "")), "accord seuils actuels": r.get("accord_seuils_par_defaut"), "remarque": r.get("erreur", "")})
-            st.session_state["sc_cal"] = rows
-    if st.session_state.get("sc_cal"):
-        _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_cal"]), hide_index=True)
+            st.session_state["sc_cal_rows"] = rows
+    if st.session_state.get("sc_cal_rows"):
+        _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_cal_rows"]), hide_index=True)
         st.caption("Plus l'AUC et le Spearman sont élevés, plus le jeu reproduit la carte BRGM. Reportez les « seuils appariés » dans les seuils de classe ci-dessus si vous les retenez. "
                    "Sans point en France ou si Géorisques ne répond pas (valeur de `gr_argiles` non reconnue), le tableau reste vide.")
     st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
