@@ -189,9 +189,11 @@ def sg_weights(names: list, top: float = 0.0, bottom: float = 100.0) -> dict:
 
 
 def brgm_class(text) -> Optional[int]:
-    t = str(text or "").lower()
-    if not t.strip():
+    t = str(text or "").lower().strip()
+    if not t:
         return None
+    if t in ("0", "1", "2", "3"):                               # code d'exposition seul
+        return int(t)
     for lab, v in (("fort", 3), ("moyen", 2), ("faible", 1), ("nul", 0), ("non concern", 0)):
         if lab in t:
             return v
@@ -531,3 +533,16 @@ def build_calibration(clay_ol: np.ndarray, clay_sg: np.ndarray, brgm: np.ndarray
             st_["seuils_remplaces"] = "quantiles non strictement croissants : repères USDA conservés"
         out["sources"][key] = {**st_, "seuils": thr}
     return out
+
+
+def georisques_summary(enr: pd.DataFrame, summary: dict, col: str = "gr_argiles") -> list:
+    """Lignes de diagnostic de la lecture de Géorisques : points interrogés, statuts, erreurs les plus fréquentes, valeurs lues (et leur classe), chemins retenus."""
+    rows = [{"mesure": "points interrogés", "valeur": str(summary.get("interroges"))}]
+    if "gr_statut" in enr.columns:
+        rows.append({"mesure": "statuts", "valeur": str(enr["gr_statut"].value_counts(dropna=False).to_dict())})
+    errs = sorted((summary.get("erreurs") or {}).items(), key=lambda kv: -kv[1])[:4]
+    rows.append({"mesure": "erreurs les plus fréquentes", "valeur": " | ".join(f"{k} (×{v})" for k, v in errs) or "aucune"})
+    vals = enr[col].value_counts(dropna=False).head(8).to_dict() if col in enr.columns else {}
+    rows.append({"mesure": f"valeurs lues dans {col}", "valeur": "; ".join(f"{k!r} → classe {brgm_class(k)} (×{v})" for k, v in vals.items()) or "colonne absente"})
+    rows.append({"mesure": "chemins retenus", "valeur": str(summary.get("chemins"))})
+    return rows
