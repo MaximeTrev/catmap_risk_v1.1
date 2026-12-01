@@ -544,7 +544,7 @@ import math
 import numpy as np
 import pandas as pd
 
-RETURN_PERIODS = (2, 5, 10, 20, 50, 100)
+RETURN_PERIODS = (2, 5, 10, 20, 50, 100, 250)   # 250 ans : extrapolation au-delà de la série (≈ 75 ans) ; T = 1 n'existe pas (probabilité 1 par an)
 K_BOUNDS = (-0.5, 0.5)                         # bornes larges du paramètre de forme (convention de Hosking : k < 0 = queue lourde) ; valeur CatMap à valider
 MIN_YEARS = 30
 RISK = "pluie"
