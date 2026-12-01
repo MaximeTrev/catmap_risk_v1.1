@@ -4960,7 +4960,7 @@ def _natcal_block():
         n_v = int(_num_help(st, "Points par lot", "Nombre de points tirés au hasard en France par lot. Chaque lot s'ajoute aux précédents (le calibrage est recalculé sur "
                             "l'ensemble). Compter environ 4 minutes par millier de points, surtout pour Géorisques (270 requêtes par minute au plus) : "
                             "30 000 points ≈ 2 heures en plusieurs lots. Au-delà de quelques milliers, la précision des seuils s'améliore peu.",
-                            min_value=100, max_value=5000, value=1000, step=100, key="sc_nn"))
+                            min_value=20, max_value=5000, value=1000, step=20, key="sc_nn"))
         c_a, c_b = st.columns(2)
         run_batch = c_a.button(f"Ajouter un lot de {n_v} points", key="sc_natcal")
         if c_b.button("Repartir de zéro", key="sc_natcal_reset"):
@@ -4977,7 +4977,8 @@ def _natcal_block():
                 with st.spinner("Lecture de l'argile aux points tirés…"):
                     cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.3 * i / max(1, n)))
                 with st.spinner("Interrogation de Géorisques (plusieurs minutes)…"):
-                    enr, _ = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl), on_progress=lambda i, n: bar.progress(0.3 + 0.7 * i / max(1, n)))
+                    enr, gsum = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl), on_progress=lambda i, n: bar.progress(0.3 + 0.7 * i / max(1, n)))
+                st.session_state["sc_natcal_gdiag"] = dg.georisques_summary(enr, gsum)
                 enr["classe"] = [np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))]
                 new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "classe"]].dropna()
                 allp = new_ if pts_ is None else pd.concat([pts_, new_], ignore_index=True)
@@ -4989,6 +4990,9 @@ def _natcal_block():
             except (dg.TileError, ValueError) as e:
                 st.error(f"Calibrage : {e}")
             bar.empty()
+        if st.session_state.get("sc_natcal_gdiag"):
+            st.markdown("**Lecture de Géorisques (dernier lot)**")
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_natcal_gdiag"]), hide_index=True)
         cal = st.session_state.get("sc_natcal_res")
         if not cal:
             return
