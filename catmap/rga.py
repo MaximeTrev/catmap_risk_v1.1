@@ -45,8 +45,27 @@ def save_points_bytes(df: pd.DataFrame) -> bytes:
     return json.dumps({"version": 1, "config": CFG, "columns": cols, "data": data}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def load_points_bytes(raw: bytes) -> tuple[pd.DataFrame, dict]:
+def load_points_bytes(raw: bytes, name: str = "") -> tuple[pd.DataFrame, dict]:
+    """Lit un rga_points.json ou un CSV de points (lat, lon, clay_ol, clay_sg, classe, éventuellement tree, slope). Message clair pour un autre fichier."""
+    import io
+    if name.lower().endswith(".csv"):
+        df = pd.read_csv(io.BytesIO(raw), sep=None, engine="python", encoding="utf-8-sig")
+        miss = [c for c in ("lat", "lon", "clay_ol", "clay_sg", "classe") if c not in df.columns]
+        if miss:
+            raise ValueError("colonnes manquantes dans le CSV : " + ", ".join(miss))
+        for c in ("tree", "slope"):
+            if c not in df:
+                df[c] = np.nan
+        for c in df.columns:
+            if c != "cell":
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        return df, {}
     obj = json.loads(raw.decode("utf-8"))
+    if not isinstance(obj, dict) or "data" not in obj or "columns" not in obj:
+        if isinstance(obj, dict) and "sources" in obj:
+            raise ValueError("ce fichier est la table des seuils d'argile (clay_calibration.json), qui ne contient pas les points. Il faut le fichier rga_points.json, "
+                             "ou le CSV « clay_calibration_points.csv » de l'ancienne version.")
+        raise ValueError("format non reconnu (attendu : rga_points.json ou CSV de points).")
     df = pd.DataFrame(obj["data"], columns=obj["columns"])
     for c in df.columns:
         if c != "cell":
