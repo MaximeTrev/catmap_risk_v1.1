@@ -4944,6 +4944,49 @@ def _grele_damage(res):
                 st.error(str(e))
 
 
+def _natcal_block():
+    """Calibrage national de l'argile sur la carte RGA du BRGM : une seule fois, la table est ensuite enregistrée dans le dépôt (data/clay_calibration.json)."""
+    with st.expander("Calibrage national de l'argile sur la carte du BRGM (à faire une fois)"):
+        _help_line("Principe et limites",
+                   "On tire des points au hasard en France métropolitaine, on lit l'argile (OpenLandMap et SoilGrids) et l'exposition RGA du BRGM (API Géorisques, quelques minutes), "
+                   "puis on cherche pour chaque jeu les seuils d'argile qui reproduisent les parts de points de chaque classe BRGM (quantiles appariés). La table obtenue "
+                   "(`data/clay_calibration.json`) est ensuite lue par l'application : plus besoin de Géorisques pour calculer.\n\n"
+                   "**Limites** : la carte BRGM décrit la nature des formations géologiques (1/50 000), pas la teneur en argile ; le lien argile → classe est donc approximatif ; "
+                   "les seuils calibrés en France sont appliqués ailleurs en supposant une relation transposable (la minéralogie varie).\n\n"
+                   "**Mesures** : corrélation de Spearman et AUC (exposition moyenne ou forte contre nulle ou faible) pour chaque jeu.",
+                   wide=True, label_style="font-size:.875rem")
+        n_v = int(st.number_input("Points valides visés", 100, 1500, 600, 100, key="sc_nn"))
+        if st.button("Lancer le calibrage national", key="sc_natcal"):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                samp = dg.france_sample(int(n_v * 2.5))
+                with st.spinner("Lecture de l'argile aux points tirés…"):
+                    cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.4 * i / max(1, n)))
+                with st.spinner("Interrogation de Géorisques (plusieurs minutes)…"):
+                    enr, _ = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl),
+                                              on_progress=lambda i, n: bar.progress(0.4 + 0.6 * i / max(1, n)))
+                cls = np.array([np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))], float)
+                keep = np.isfinite(cls) & np.isfinite(enr["clay_ol"].to_numpy(float)) & np.isfinite(enr["clay_sg"].to_numpy(float))
+                st.session_state["sc_natcal_res"] = dg.build_calibration(enr["clay_ol"].to_numpy(float)[keep], enr["clay_sg"].to_numpy(float)[keep], cls[keep],
+                                                                         pd.Timestamp.now().strftime("%Y-%m-%d"))
+            except (dg.TileError, ValueError) as e:
+                st.error(f"Calibrage : {e}")
+            bar.empty()
+        cal = st.session_state.get("sc_natcal_res")
+        if not cal:
+            return
+        labs = {"ol": "OpenLandMap", "sg": "SoilGrids", "mean": "Moyenne des deux"}
+        rows = [{"jeu": labs[k], "points": v.get("n"), "Spearman": v.get("spearman"), "AUC": v.get("auc"), "médianes par classe (%)": str(v.get("mediane_par_classe", "")),
+                 "seuils retenus (%)": str(v.get("seuils", "")), "remarque": v.get("erreur", v.get("seuils_remplaces", ""))} for k, v in cal["sources"].items()]
+        _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+        if cal["n"] < 100:
+            st.warning("Moins de 100 points avec une classe BRGM : table peu fiable (Géorisques n'a pas répondu ou le champ `gr_argiles` n'est pas reconnu).")
+        st.download_button("Télécharger la table (clay_calibration.json)", json.dumps(cal, ensure_ascii=False, indent=1).encode("utf-8"), "clay_calibration.json",
+                           "application/json", key="sc_natcal_dl")
+        st.caption("Placez ce fichier dans `data/` du dépôt GitHub (data/clay_calibration.json) puis « Reboot app » : les seuils par défaut en seront issus.")
+
+
 def _secheresse_section():
     st.subheader("Sécheresse (retrait-gonflement des argiles)")
     st.markdown("Aléa d'humidité du sol **mondial** (ERA5-Land) et caractéristiques du terrain (argile, arbres, pente). Pas de taux de dommage pour l'instant. Même logique que les "
@@ -5002,13 +5045,16 @@ def _secheresse_section():
     d1, d2 = st.columns(2)
     with d1:
         clay_src = _select_help("Source d'argile", "OpenLandMap, SoilGrids ou moyenne des deux.", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
+    calib_thr, calib_origin = dg.thresholds_for(clay_src)
     t1, t2, t3 = d2.columns(3)
-    thr = (_num_help(t1, "Seuil classe 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Repère USDA : 20 %.", min_value=1.0, max_value=99.0, value=dg.CLAY_THRESHOLDS[0], step=1.0,
-                     key="sc_t1"),
-           _num_help(t2, "Seuil classe 2 (%)", "Argile ≥ ce seuil : classe 2 (moyenne). Repère USDA : 27 %.", left=True, min_value=1.0, max_value=99.0,
-                     value=dg.CLAY_THRESHOLDS[1], step=1.0, key="sc_t2"),
-           _num_help(t3, "Seuil classe 3 (%)", "Argile ≥ ce seuil : classe 3 (forte). Repère USDA : 40 %.", left=True, min_value=1.0, max_value=99.0,
-                     value=dg.CLAY_THRESHOLDS[2], step=1.0, key="sc_t3"))
+    thr = (_num_help(t1, "Seuil classe 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Valeur par défaut : table de calibrage BRGM si elle existe, sinon repère USDA (20 %).",
+                     min_value=1.0, max_value=99.0, value=float(calib_thr[0]), step=1.0, key=f"sc_t1_{clay_src}"),
+           _num_help(t2, "Seuil classe 2 (%)", "Argile ≥ ce seuil : classe 2 (moyenne). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (27 %).", left=True,
+                     min_value=1.0, max_value=99.0, value=float(calib_thr[1]), step=1.0, key=f"sc_t2_{clay_src}"),
+           _num_help(t3, "Seuil classe 3 (%)", "Argile ≥ ce seuil : classe 3 (forte). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (40 %).", left=True,
+                     min_value=1.0, max_value=99.0, value=float(calib_thr[2]), step=1.0, key=f"sc_t3_{clay_src}"))
+    st.caption(f"Seuils d'argile par défaut : {calib_origin}.")
+    _natcal_block()
     _help_line("Facteurs aggravants : arbres et pente",
                "Colonnes **1 (aggravant) / 0** ; `secheresse_aggravant` = arbre + pente forte (0, 1 ou 2). Elles ne modifient pas la classe d'argile : le croisement viendra "
                "avec le calcul du risque. Hypothèses de CatMap (aucun poids publié trouvé).\n\n"
@@ -5058,29 +5104,6 @@ def _secheresse_section():
     new_cols = [c for c in res_.columns if c.startswith(dg.RISK + "_")]
     _cross_table(res_, new_cols, res_[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_secheresse.csv", "text/csv", key="sc_dl")
-    st.markdown("**Calibrage de l'argile sur la carte d'exposition du BRGM (France)**")
-    st.caption("Interroge Géorisques (carte RGA du BRGM) aux points calculés situés en France (300 points au plus) et compare aux deux jeux d'argile : corrélation de Spearman, AUC "
-               "(exposition moyenne ou forte contre nulle ou faible), médianes par classe et seuils à quantiles appariés. Sert à choisir le jeu et les seuils, pas à restreindre le calcul à la France.")
-    if st.button("Calibrer sur la carte BRGM", key="sc_cal"):
-        ok_ = res_[dg.STATUS] == "ok"
-        sub = res_[ok_].reset_index(drop=True)
-        if sub.empty:
-            st.error("Aucun point calculé à comparer.")
-        else:
-            with st.spinner("Interrogation de Géorisques…"):
-                enr, _ = gr.enrich_points(sub, lc_, lo_, ["argiles"], max_points=300)
-            cls = np.array([np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))], float)
-            rows = []
-            for key_, lab in (("clay_ol", "OpenLandMap"), ("clay_sg", "SoilGrids")):
-                cl = pd.to_numeric(enr[dg.COLS[key_]], errors="coerce").to_numpy(float)
-                r = dg.calibrate(cl, cls)
-                rows.append({"jeu": lab, "points comparés": r["n"], "Spearman": r.get("spearman"), "AUC": r.get("auc"), "médianes par classe (%)": str(r.get("mediane_par_classe", "")),
-                             "seuils appariés (%)": str(r.get("seuils_apparies", "")), "accord seuils actuels": r.get("accord_seuils_par_defaut"), "remarque": r.get("erreur", "")})
-            st.session_state["sc_cal_rows"] = rows
-    if st.session_state.get("sc_cal_rows"):
-        _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_cal_rows"]), hide_index=True)
-        st.caption("Plus l'AUC et le Spearman sont élevés, plus le jeu reproduit la carte BRGM. Reportez les « seuils appariés » dans les seuils de classe ci-dessus si vous les retenez. "
-                   "Sans point en France ou si Géorisques ne répond pas (valeur de `gr_argiles` non reconnue), le tableau reste vide.")
     st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
 
