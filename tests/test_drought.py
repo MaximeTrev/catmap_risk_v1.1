@@ -137,5 +137,28 @@ class TestEstimate(unittest.TestCase):
             self._run(indexes=[])
 
 
+class TestNationalCalibration(unittest.TestCase):
+    def test_sample_bounds(self):
+        d = dr.france_sample(200)
+        self.assertTrue(d["lat"].between(41.3, 51.1).all() and d["lon"].between(-5.2, 9.6).all())
+
+    def test_build_and_thresholds(self):
+        rng = np.random.default_rng(3)
+        b = rng.integers(0, 4, 600).astype(float)
+        ol = 10 + 12 * b + rng.normal(0, 4, 600)
+        sg_ = 12 + 10 * b + rng.normal(0, 5, 600)
+        cal = dr.build_calibration(ol, sg_, b, "2026-12-01")
+        self.assertEqual(cal["n"], 600)
+        thr, origin = dr.thresholds_for("ol", cal)
+        self.assertTrue(thr[0] < thr[1] < thr[2])
+        self.assertIn("BRGM", origin)
+        self.assertEqual(dr.thresholds_for("ol", {})[0], dr.CLAY_THRESHOLDS)
+        self.assertEqual(dr.thresholds_for("sg", {"sources": {"sg": {"seuils": [30, 20, 10]}}})[0], dr.CLAY_THRESHOLDS)
+        self.assertIn("erreur", dr.build_calibration(ol[:5], sg_[:5], b[:5])["sources"]["ol"])
+
+    def test_missing_file(self):
+        self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
+
+
 if __name__ == "__main__":
     unittest.main()
