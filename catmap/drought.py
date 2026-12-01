@@ -20,8 +20,10 @@ NON testé en réel (réseau bloqué). Limites : mailles de 11 km pour l'aléa, 
 """
 from __future__ import annotations
 
+import json
 import math
 import re
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from statistics import NormalDist
@@ -57,6 +59,8 @@ TREE_H_DEFAULT = 15.0
 TREE_MIN_SHARE = 0.10
 SLOPE_DEG_DEFAULT = 5.0
 CHUNK, WORKERS = 40, 4
+CALIB_FILE = Path(__file__).resolve().parent.parent / "data" / "clay_calibration.json"
+FRANCE_BBOX = (41.3, 51.1, -5.2, 9.6)          # sud, nord, ouest, est (métropole) : les points hors de France ou en mer n'ont pas de classe BRGM et sont écartés
 
 
 def col(ind: str, idx: str, T: int) -> str:
@@ -442,3 +446,72 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
     except Exception as e:                                      # noqa: BLE001
         add("lecture des jeux statiques", False, f"{type(e).__name__}: {str(e)[:160]}")
     return rows
+
+
+# ───────────────────────────── calibrage national (une seule fois) ─────────────────────────────
+def load_calibration(path: Path = CALIB_FILE) -> dict:
+    """Table de calibrage enregistrée (``data/clay_calibration.json``) ; dictionnaire vide si absente ou illisible."""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:                                           # noqa: BLE001
+        return {}
+
+
+def thresholds_for(source: str, calib: Optional[dict] = None) -> tuple:
+    """(seuils d'argile, origine) pour une source : table BRGM si valide (3 seuils strictement croissants), sinon repères USDA."""
+    calib = load_calibration() if calib is None else calib
+    try:
+        thr = tuple(float(x) for x in calib["sources"][source]["seuils"])
+        if len(thr) == 3 and thr[0] < thr[1] < thr[2]:
+            return thr, f"calibré sur la carte BRGM ({calib.get('n', '?')} points, {calib.get('date', '?')})"
+    except (KeyError, TypeError, ValueError):
+        pass
+    return CLAY_THRESHOLDS, "repères de texture USDA (non calibré)"
+
+
+def france_sample(n: int, seed: int = 1) -> pd.DataFrame:
+    """Échantillon aléatoire uniforme dans le rectangle de la France métropolitaine (environ 43 % tombent sur le territoire)."""
+    rng = np.random.default_rng(seed)
+    s, nth, w, e = FRANCE_BBOX
+    return pd.DataFrame({"lat": rng.uniform(s, nth, n).round(5), "lon": rng.uniform(w, e, n).round(5)})
+
+
+def clay_at_points(ee_project: Optional[str], ee_account, df: pd.DataFrame, lat_col: str, lon_col: str, chunk: int = 100,
+                   on_progress: Optional[Callable[[int, int], None]] = None) -> pd.DataFrame:
+    """Teneurs en argile OpenLandMap et SoilGrids (0-100 cm) aux points, sans le calcul d'aléa."""
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    layers, ok = _static_layers(ee)
+    out = df.copy().reset_index(drop=True)
+    out["clay_ol"], out["clay_sg"] = np.nan, np.nan
+    n = len(out)
+    for a in range(0, n, chunk):
+        pts = [(i, float(out.at[i, lon_col]), float(out.at[i, lat_col])) for i in range(a, min(n, a + chunk))]
+        got = _fetch_static(ee, pts, layers, ok, 15.0)
+        for i, _, _ in pts:
+            v = got.get(i, {})
+            for k in ("clay_ol", "clay_sg"):
+                x = rs._num(v.get(k))
+                if x is not None:
+                    out.at[i, k] = x
+        if on_progress:
+            on_progress(min(n, a + chunk), n)
+    return out
+
+
+def build_calibration(clay_ol: np.ndarray, clay_sg: np.ndarray, brgm: np.ndarray, date: str = "") -> dict:
+    """Table de calibrage par source (OpenLandMap, SoilGrids, moyenne) : statistiques de ``calibrate`` + seuils retenus (quantiles appariés si valides)."""
+    ol, sg_, b = (np.asarray(x, float) for x in (clay_ol, clay_sg, brgm))
+    out = {"methode": "quantiles appariés : les parts de points par classe d'argile reproduisent celles des classes BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte)",
+           "date": date, "n": int(np.sum(np.isfinite(b))), "sources": {}}
+    for key, c in (("ol", ol), ("sg", sg_), ("mean", (ol + sg_) / 2.0)):
+        st_ = calibrate(c, b)
+        if "erreur" in st_:
+            out["sources"][key] = {"erreur": st_["erreur"]}
+            continue
+        thr = st_["seuils_apparies"]
+        if not (thr[0] < thr[1] < thr[2]):
+            thr = list(CLAY_THRESHOLDS)
+            st_["seuils_remplaces"] = "quantiles non strictement croissants : repères USDA conservés"
+        out["sources"][key] = {**st_, "seuils": thr}
+    return out
