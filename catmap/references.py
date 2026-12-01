@@ -154,3 +154,43 @@ def refs_md(*keys: str, title: str = "Références") -> str:
                 seen.add(r)
                 lines.append("• " + r)
     return f"**{title}**\n\n" + "\n\n".join(lines) if lines else ""
+
+
+# Citations seules (sans résumé du contenu), regroupées par thème dans les infobulles de l'onglet Sécheresse.
+CITES = {
+    "era5land": ["Muñoz-Sabater, J., et al. (2021). ERA5-Land: a state-of-the-art global reanalysis dataset for land applications. *Earth System Science Data*, 13, "
+                 "4349–4383. doi:10.5194/essd-13-4349-2021."],
+    "sswi": ["Vidal, J.-P., et al. (2010). Multilevel and multiscale drought reanalysis over France with the Safran-Isba-Modcou hydrometeorological suite. "
+             "*Hydrology and Earth System Sciences*, 14, 459–478. doi:10.5194/hess-14-459-2010.",
+             "McKee, T. B., Doesken, N. J., & Kleist, J. (1993). The relationship of drought frequency and duration to time scales. *8th Conference on Applied "
+             "Climatology*, AMS, 179–184."],
+    "sech_usage": ["Charpentier, A., James, M., & Ali, H. (2021). Predicting drought and subsidence risks in France. arXiv:2107.07668.",
+                   "Barthelemy, S., et al. (2024). A new approach for drought index adjustment to clay-shrinkage-induced subsidence over France: advantages of the "
+                   "interactive leaf area index. *Natural Hazards and Earth System Sciences*, 24, 999–1016."],
+    "catnat": ["Météo-France. *Rapport météorologique CatNat sécheresse* (éditions 2018 et 2024)."],
+    "corti": ["Corti, T., Wüest, M., Bresch, D., & Seneviratne, S. I. (2011). Drought-induced building damages from simulations at regional scale. *Natural Hazards "
+              "and Earth System Sciences*, 11, 3335–3342."],
+    "gev": REFS["gev"],
+    "openlandmap": ["OpenLandMap, teneur en argile (% kg/kg), v02, jeu Earth Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02 (référence de l'article à compléter)."],
+    "soilgrids": ["Poggio, L., et al. (2021). SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty. *SOIL*, 7, 217–240. "
+                  "doi:10.5194/soil-7-217-2021."],
+    "usda": ["Soil Survey Division Staff (1993). *Soil Survey Manual*, USDA Handbook 18."],
+    "dgaln": ["MEDD / DGALN (2004). *Sécheresse et construction : comment prévenir les désordres dans l'habitat individuel* (plaquette)."],
+    "worldcover": REFS["worldcover"],
+    "glo30": ["Copernicus DEM GLO-30 (ESA / Airbus), jeu Earth Engine COPERNICUS/DEM/GLO30."],
+}
+
+
+def refs_themes(*groups, title: str = "Références") -> str:
+    """Bloc de références par thème : ``refs_themes(("SWI", ["sswi"]), ("Argile", ["soilgrids"]))`` ; une citation par ligne, sans commentaire."""
+    parts = []
+    for name, keys in groups:
+        seen, lines = set(), []
+        for k in keys:
+            for r in CITES.get(k, []):
+                if r not in seen:
+                    seen.add(r)
+                    lines.append("• " + r)
+        if lines:
+            parts.append(f"*{name}*\n\n" + "\n\n".join(lines))
+    return f"**{title}**\n\n" + "\n\n".join(parts) if parts else ""
