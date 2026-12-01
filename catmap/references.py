@@ -158,6 +158,10 @@ def refs_md(*keys: str, title: str = "Références") -> str:
 
 # Citations seules (sans résumé du contenu), regroupées par thème dans les infobulles de l'onglet Sécheresse.
 CITES = {
+    "ordinal": ["McCullagh, P. (1980). Regression models for ordinal data. *Journal of the Royal Statistical Society B*, 42(2), 109–142."],
+    "kappa": ["Landis, J. R., & Koch, G. G. (1977). The measurement of observer agreement for categorical data. *Biometrics*, 33(1), 159–174."],
+    "spatialcv": ["Roberts, D. R., et al. (2017). Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure. *Ecography*, 40(8), "
+                  "913–929. doi:10.1111/ecog.02881."],
     "era5land": ["Muñoz-Sabater, J., et al. (2021). ERA5-Land: a state-of-the-art global reanalysis dataset for land applications. *Earth System Science Data*, 13, "
                  "4349–4383. doi:10.5194/essd-13-4349-2021."],
     "sswi": ["Vidal, J.-P., et al. (2010). Multilevel and multiscale drought reanalysis over France with the Safran-Isba-Modcou hydrometeorological suite. "
