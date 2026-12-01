@@ -23,8 +23,12 @@ import pandas as pd
 BASE_URL = "https://www.georisques.gouv.fr/api/v1/"
 # Retrait-gonflement des argiles : les chemins « rga » et « argiles » de l'API v1 renvoient 404 ; la couche publique Esri France (carte BRGM / Géorisques, millésime 2020,
 # polygones faible / moyen / fort, champs NIVEAU et ALEA) est interrogée à la place.
-RGA_ARCGIS = ("https://services.arcgis.com/d3voDfTFbHOCRwVR/ArcGIS/rest/services/"
-              "G%C3%A9orisques_Exposition_retrait_gonflement_des_argiles/FeatureServer/2/query")
+_ESRI = "https://services.arcgis.com/d3voDfTFbHOCRwVR/ArcGIS/rest/services/"
+RGA_2026 = _ESRI + "G%C3%A9orisques_Exposition_retrait_gonflement_des_argiles_2026/FeatureServer/2/query"
+RGA_2020 = _ESRI + "G%C3%A9orisques_Exposition_retrait_gonflement_des_argiles/FeatureServer/2/query"
+RGA_MAX_FAIL = 3   # échecs consécutifs du service 2026 avant bascule (définitive pour la session) sur la 2020
+RGA_STATE = {"fails": 0, "fallback": False, "stats": {}}
+_RGA_LOCK = threading.Lock()
 # Quotas annoncés : 1 appel/s sur resultats_rapport_risque, 5 appels/s sur les autres routes /api/v1, 1000/min au total.
 RATE_PER_MINUTE = {"rapport": 55, "default": 270}
 
@@ -268,13 +272,24 @@ def rga_text(payload) -> tuple[Optional[str], str]:
 
 
 def _rga_arcgis(lat: float, lon: float, session=None, limiter=None):
+    """Millésime 2026 uniquement. Après RGA_MAX_FAIL échecs consécutifs (service indisponible, erreur), bascule sur le millésime 2020 pour la suite de la session ;
+    un point hors zone cartographiée (réponse vide) n'est pas un échec : c'est la classe « nulle »."""
     params = {"geometry": f"{lon:.6f},{lat:.6f}", "geometryType": "esriGeometryPoint", "inSR": 4326, "spatialRel": "esriSpatialRelIntersects",
               "outFields": "NIVEAU,ALEA", "returnGeometry": "false", "f": "json"}
-    payload, err, code = _get(RGA_ARCGIS, params, session, limiter)
-    if payload is None or err:
-        return {}, err or f"HTTP {code}", payload
-    txt, e = rga_text(payload)
-    return ({"gr_argiles": txt} if txt else {}), e, payload
+    label, url = ("2020", RGA_2020) if RGA_STATE["fallback"] else ("2026", RGA_2026)
+    payload, e, code = _get(url, params, session, limiter)
+    txt, e2 = (None, e or f"HTTP {code}") if (payload is None or e) else rga_text(payload)
+    with _RGA_LOCK:
+        if txt:
+            RGA_STATE["fails"] = 0
+            RGA_STATE["stats"][label] = RGA_STATE["stats"].get(label, 0) + 1
+        elif label == "2026":
+            RGA_STATE["fails"] += 1
+            if RGA_STATE["fails"] >= RGA_MAX_FAIL:
+                RGA_STATE["fallback"] = True
+    if txt:
+        return {"gr_argiles": txt}, "", payload
+    return {}, f"RGA {label} : {e2}", payload
 
 
 def query_dataset(ds: Dataset, lat: float, lon: float, radius_m: int, session=None, limiter=None,
