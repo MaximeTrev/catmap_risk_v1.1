@@ -84,5 +84,14 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(back["clay_ol"].iloc[0], round(df["clay_ol"].iloc[0], 4))
 
 
+class T2(unittest.TestCase):
+    def test_wrong_and_csv(self):
+        with self.assertRaises(ValueError) as c:
+            rga.load_points_bytes(b'{"methode": "x", "sources": {}, "n": 3}')
+        self.assertIn("seuils d'argile", str(c.exception))
+        df, _ = rga.load_points_bytes("lat;lon;clay_ol;clay_sg;classe\n48;2;30;31;2\n".encode("utf-8-sig"), "p.csv")
+        self.assertTrue(np.isnan(df["tree"][0]) and df["classe"][0] == 2)
+
+
 if __name__ == "__main__":
     unittest.main()
