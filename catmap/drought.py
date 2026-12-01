@@ -476,6 +476,22 @@ def france_sample(n: int, seed: int = 1) -> pd.DataFrame:
     return pd.DataFrame({"lat": rng.uniform(s, nth, n).round(5), "lon": rng.uniform(w, e, n).round(5)})
 
 
+def france_random(ee_project: Optional[str], ee_account, n: int, seed: int = 1) -> tuple[pd.DataFrame, str]:
+    """``n`` points aléatoires dans la France métropolitaine (polygone LSIB ∩ rectangle, tirage Earth Engine) ; si le polygone est illisible, repli sur le rectangle
+    seul (environ 43 % des points tombent alors sur la France). Renvoie (points, origine du tirage)."""
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    s_, n_, w_, e_ = FRANCE_BBOX
+    try:
+        fr = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017").filter(ee.Filter.eq("country_na", "France")).geometry().intersection(ee.Geometry.Rectangle([w_, s_, e_, n_]))
+        feats = ee.FeatureCollection.randomPoints(fr, int(n), int(seed)).getInfo()["features"]
+        if len(feats) >= 0.9 * n:
+            return pd.DataFrame({"lat": [f["geometry"]["coordinates"][1] for f in feats], "lon": [f["geometry"]["coordinates"][0] for f in feats]}), "polygone France (LSIB)"
+    except Exception:                                           # noqa: BLE001
+        pass
+    return france_sample(int(n * 2.5), seed), "rectangle (repli)"
+
+
 def clay_at_points(ee_project: Optional[str], ee_account, df: pd.DataFrame, lat_col: str, lon_col: str, chunk: int = 100,
                    on_progress: Optional[Callable[[int, int], None]] = None) -> pd.DataFrame:
     """Teneurs en argile OpenLandMap et SoilGrids (0-100 cm) aux points, sans le calcul d'aléa."""
