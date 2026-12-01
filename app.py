@@ -4955,21 +4955,37 @@ def _natcal_block():
                    "les seuils calibrés en France sont appliqués ailleurs en supposant une relation transposable (la minéralogie varie).\n\n"
                    "**Mesures** : corrélation de Spearman et AUC (exposition moyenne ou forte contre nulle ou faible) pour chaque jeu.",
                    wide=True, label_style="font-size:.875rem")
-        n_v = int(st.number_input("Points valides visés", 100, 1500, 600, 100, key="sc_nn"))
-        if st.button("Lancer le calibrage national", key="sc_natcal"):
+        pts_ = st.session_state.get("sc_natcal_pts")
+        done_n = 0 if pts_ is None else len(pts_)
+        n_v = int(_num_help(st, "Points par lot", "Nombre de points tirés au hasard en France par lot. Chaque lot s'ajoute aux précédents (le calibrage est recalculé sur "
+                            "l'ensemble). Compter environ 4 minutes par millier de points, surtout pour Géorisques (270 requêtes par minute au plus) : "
+                            "30 000 points ≈ 2 heures en plusieurs lots. Au-delà de quelques milliers, la précision des seuils s'améliore peu.",
+                            min_value=100, max_value=5000, value=1000, step=100, key="sc_nn"))
+        c_a, c_b = st.columns(2)
+        run_batch = c_a.button(f"Ajouter un lot de {n_v} points", key="sc_natcal")
+        if c_b.button("Repartir de zéro", key="sc_natcal_reset"):
+            st.session_state.pop("sc_natcal_pts", None)
+            st.session_state.pop("sc_natcal_res", None)
+            st.rerun()
+        st.caption(f"Échantillon actuel : {done_n} points avec classe BRGM (conservé tant que la session reste ouverte ; télécharger le CSV pour l'archiver).")
+        if run_batch:
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
             try:
-                samp = dg.france_sample(int(n_v * 2.5))
+                with st.spinner("Tirage des points…"):
+                    samp, origin = dg.france_random(ee_p, ee_a, n_v, seed=1 + int(st.session_state.get("sc_natcal_lots", 0)))
                 with st.spinner("Lecture de l'argile aux points tirés…"):
-                    cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.4 * i / max(1, n)))
+                    cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.3 * i / max(1, n)))
                 with st.spinner("Interrogation de Géorisques (plusieurs minutes)…"):
-                    enr, _ = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl),
-                                              on_progress=lambda i, n: bar.progress(0.4 + 0.6 * i / max(1, n)))
-                cls = np.array([np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))], float)
-                keep = np.isfinite(cls) & np.isfinite(enr["clay_ol"].to_numpy(float)) & np.isfinite(enr["clay_sg"].to_numpy(float))
-                st.session_state["sc_natcal_res"] = dg.build_calibration(enr["clay_ol"].to_numpy(float)[keep], enr["clay_sg"].to_numpy(float)[keep], cls[keep],
+                    enr, _ = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl), on_progress=lambda i, n: bar.progress(0.3 + 0.7 * i / max(1, n)))
+                enr["classe"] = [np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))]
+                new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "classe"]].dropna()
+                allp = new_ if pts_ is None else pd.concat([pts_, new_], ignore_index=True)
+                st.session_state["sc_natcal_pts"] = allp
+                st.session_state["sc_natcal_lots"] = int(st.session_state.get("sc_natcal_lots", 0)) + 1
+                st.session_state["sc_natcal_res"] = dg.build_calibration(allp["clay_ol"].to_numpy(float), allp["clay_sg"].to_numpy(float), allp["classe"].to_numpy(float),
                                                                          pd.Timestamp.now().strftime("%Y-%m-%d"))
+                st.success(f"Lot ajouté : {len(new_)} points avec classe BRGM sur {len(enr)} tirés (tirage : {origin}).")
             except (dg.TileError, ValueError) as e:
                 st.error(f"Calibrage : {e}")
             bar.empty()
@@ -4984,6 +5000,8 @@ def _natcal_block():
             st.warning("Moins de 100 points avec une classe BRGM : table peu fiable (Géorisques n'a pas répondu ou le champ `gr_argiles` n'est pas reconnu).")
         st.download_button("Télécharger la table (clay_calibration.json)", json.dumps(cal, ensure_ascii=False, indent=1).encode("utf-8"), "clay_calibration.json",
                            "application/json", key="sc_natcal_dl")
+        if st.session_state.get("sc_natcal_pts") is not None:
+            st.download_button("Télécharger les points (CSV)", _csv_bytes(st.session_state["sc_natcal_pts"]), "clay_calibration_points.csv", "text/csv", key="sc_natcal_pdl")
         st.caption("Placez ce fichier dans `data/` du dépôt GitHub (data/clay_calibration.json) puis « Reboot app » : les seuils par défaut en seront issus.")
 
 
