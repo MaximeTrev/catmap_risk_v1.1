@@ -196,6 +196,33 @@ class TestNationalCalibration(unittest.TestCase):
         self.assertEqual(dr.brgm_class(v["gr_argiles"]), 3)
         self.assertEqual(dr.brgm_class("Exposition nulle (hors zones cartographiées)"), 0)
 
+    def test_rga_fallback_2020(self):
+        from catmap import georisques as gr
+        gr.RGA_STATE.update(fails=0, fallback=False, stats={})
+        def fake(url, params, session, limiter):
+            if "_2026" in url:
+                return None, "chemin introuvable (HTTP 404)", 404
+            return {"features": [{"attributes": {"ALEA": "Faible"}}]}, "", 200
+        ds = gr.BY_KEY["argiles"]
+        with mock.patch.object(gr, "_get", side_effect=fake):
+            for _ in range(gr.RGA_MAX_FAIL):
+                v, e, _p = gr.query_dataset(ds, 43.4, 1.3, 1000)
+                self.assertEqual(v, {})
+                self.assertIn("2026", e)
+            v, e, _p = gr.query_dataset(ds, 43.4, 1.3, 1000)
+        self.assertEqual(v["gr_argiles"], "Exposition faible")
+        self.assertEqual(gr.RGA_STATE["stats"], {"2020": 1})
+
+    def test_rga_2026_empty_is_not_failure(self):
+        from catmap import georisques as gr
+        gr.RGA_STATE.update(fails=0, fallback=False, stats={})
+        with mock.patch.object(gr, "_get", return_value=({"features": []}, "", 200)):
+            for _ in range(5):
+                v, e, _p = gr.query_dataset(gr.BY_KEY["argiles"], 48.0, 2.0, 1000)
+                self.assertIn("nulle", v["gr_argiles"])
+        self.assertFalse(gr.RGA_STATE["fallback"])
+        self.assertEqual(gr.RGA_STATE["stats"], {"2026": 5})
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
