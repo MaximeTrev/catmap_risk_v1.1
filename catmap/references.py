@@ -109,6 +109,36 @@ REFS = {
              "(ordres de grandeur repris par CatMap par classe d'occupation du sol, à relire)."],
     "gsw": ["Pekel, J.-F., Cottam, A., Gorelick, N., & Belward, A. S. (2016). High-resolution mapping of global surface water and its long-term changes. "
             "*Nature*, 540, 418–422 (jeu Earth Engine JRC/GSW1_4, bande occurrence)."],
+    "sswi": ["Vidal, J.-P., Martin, E., Franchistéguy, L., Habets, F., Soubeyroux, J.-M., Blanchard, M., & Baillon, M. (2010). Multilevel and multiscale drought "
+             "reanalysis over France with the Safran-Isba-Modcou hydrometeorological suite. *Hydrology and Earth System Sciences*, 14, 459–478. "
+             "doi:10.5194/hess-14-459-2010 (SWI = (w − w_flétrissement) / (w_capacité au champ − w_flétrissement) ; SSWI : standardisation par mois "
+             "calendaire et échelle de 1 à 24 mois, estimation de densité par noyau ; seuils −0,84 (20 %) et −1,64 (5 %)).",
+             "McKee, T. B., Doesken, N. J., & Kleist, J. (1993). The relationship of drought frequency and duration to time scales. *8th Conference on "
+             "Applied Climatology*, AMS, 179–184 (classes de sécheresse : 0 à −0,99 légère, −1 à −1,49 modérée, −1,5 à −1,99 sévère, ≤ −2 extrême ; "
+             "citée par Vidal et al., 2010)."],
+    "catnat_sech": ["Météo-France. *Rapport météorologique CatNat sécheresse* (éditions 2018 et 2024 ; note CatNat 2023) : critère fondé sur le SWI uniforme moyenné sur "
+                    "3 mois et classé sur 50 ans (période de retour d'au moins 25 ans), évolué en 2024 (minimum annuel des moyennes mensuelles, 30 ans). "
+                    "Lu dans les documents publiés, sans reproduction des seuils exacts."],
+    "barthelemy": ["Barthelemy, S., et al. (2024). A new approach for drought index adjustment to clay-shrinkage-induced subsidence over France: advantages of the "
+                   "interactive leaf area index. *Natural Hazards and Earth System Sciences*, 24, 999–1016 (indice annuel de « magnitude » à partir du SWI "
+                   "journalier ; meilleure corrélation de Kendall avec les sinistres CCR sur la couche profonde 0,8–1,0 m ; l'article n'analyse pas la pente "
+                   "ni les arbres)."],
+    "corti": ["Corti, T., Wüest, M., Bresch, D., & Seneviratne, S. I. (2011). Drought-induced building damages from simulations at regional scale. *Natural Hazards "
+              "and Earth System Sciences*, 11, 3335–3342 (indicateur de mouvement vertical du sol de retrait-gonflement ; vulnérabilité fonction de l'argile et "
+              "de l'occupation du sol ; calibrage sur des sinistres d'assureurs)."],
+    "charpentier": ["Charpentier, A., James, M., & Ali, H. (2021). Predicting drought and subsidence risks in France. arXiv:2107.07668 (sinistres d'assureurs ; "
+                    "SSWI, SPI et indice de température du sol calculés sur ERA5-Land à 9 km ; argile de la couche superficielle ; pente et arbres cités "
+                    "comme informations manquantes)."],
+    "dgaln": ["MEDD / DGALN (2004). *Sécheresse et construction : comment prévenir les désordres dans l'habitat individuel* (plaquette). Règles de plantation : "
+              "distance au bâtiment d'au moins 1 H pour un arbre isolé et 1,5 H pour une haie (H = hauteur adulte), sauf écran antiracines de 2 m ; "
+              "sur terrain en pente, fondations plus profondes côté aval."],
+    "openlandmap": ["OpenLandMap : teneur en argile (% kg/kg) à 250 m, profondeurs standard 0, 10, 30, 60, 100 et 200 cm (v02), licence CC-BY-SA 4.0 ; jeu Earth "
+                    "Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02 (référence de l'article à compléter)."],
+    "soilgrids": ["Poggio, L., et al. (2021). SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty. *SOIL*, 7, 217–240. "
+                  "doi:10.5194/soil-7-217-2021 (argile en g/kg, 250 m, licence CC BY 4.0 ; jeu Earth Engine projects/soilgrids-isric/clay_mean)."],
+    "glo30": ["Copernicus DEM GLO-30 (ESA / Airbus) : modèle numérique de surface mondial à 30 m (jeu Earth Engine COPERNICUS/DEM/GLO30) ; contient la canopée et le bâti."],
+    "usda_texture": ["Soil Survey Division Staff (1993). *Soil Survey Manual*, USDA Handbook 18 (triangle des textures : sablo-argileux ≥ 20 % d'argile, argilo-limoneux ≥ 27 %, "
+                     "argileux ≥ 40 %), repères utilisés par CatMap pour les classes d'argile avant calibrage."],
     "aal": ["Principe de la perte annuelle moyenne : intégration de la perte par rapport à la probabilité annuelle de dépassement "
             "(méthode des trapèzes entre les périodes de retour retenues, sans extrapolation) ; voir par exemple Grossi, P., & Kunreuther, H. (2005), "
             "*Catastrophe Modeling: A New Approach to Managing Risk*, Springer."],
