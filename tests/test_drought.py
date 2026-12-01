@@ -156,6 +156,25 @@ class TestNationalCalibration(unittest.TestCase):
         self.assertEqual(dr.thresholds_for("sg", {"sources": {"sg": {"seuils": [30, 20, 10]}}})[0], dr.CLAY_THRESHOLDS)
         self.assertIn("erreur", dr.build_calibration(ol[:5], sg_[:5], b[:5])["sources"]["ol"])
 
+    def test_france_random_fallback(self):
+        with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                dr.france_random("p", {"x": 1}, 10)
+        ee = mock.MagicMock()
+        ee.FeatureCollection.randomPoints.return_value.getInfo.side_effect = RuntimeError("asset absent")
+        with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", return_value=ee):
+            d, origin = dr.france_random("p", {"x": 1}, 100)
+        self.assertIn("repli", origin)
+        self.assertEqual(len(d), 250)
+
+    def test_france_random_polygon(self):
+        ee = mock.MagicMock()
+        ee.FeatureCollection.randomPoints.return_value.getInfo.return_value = {"features": [{"geometry": {"coordinates": [2.0 + i / 100, 47.0]}} for i in range(100)]}
+        with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", return_value=ee):
+            d, origin = dr.france_random("p", {"x": 1}, 100)
+        self.assertIn("LSIB", origin)
+        self.assertEqual(list(d.columns), ["lat", "lon"])
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
