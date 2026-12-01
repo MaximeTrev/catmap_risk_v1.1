@@ -1,0 +1,455 @@
+"""Sécheresse (retrait-gonflement des argiles, RGA) : aléa d'humidité du sol mondial + susceptibilité du terrain. PAS de taux de dommage.
+
+Aléa : série mensuelle d'humidité du sol ERA5-Land (couches 0-7, 7-28, 28-100, 100-289 cm ; mailles de 0,1°, mondial, 1950 à aujourd'hui), moyennée sur les couches choisies
+(pondérée par l'épaisseur), puis transformée en indice au choix :
+* « SWI relatif » : (θ − θmin) / (θmax − θmin) par maille sur la période de référence, puis moyenne mobile sur k mois. Ce n'est PAS le SWI officiel de Météo-France :
+  celui-ci utilise la capacité au champ et le point de flétrissement du modèle ISBA (Vidal et al., 2010), absents d'ERA5-Land, et n'existe que sur la France ;
+* « SSWI » (indice d'humidité du sol standardisé, Vidal et al., 2010) : moyenne mobile sur k mois, puis standardisation par mois calendaire (positions de Weibull sur la
+  période de référence, quantile de la loi normale). Vidal et al. utilisent une estimation de densité par noyau ; CatMap utilise les rangs (différence documentée).
+Trois façons d'étudier l'aléa, chacune avec périodes de retour par ajustement GEV par moments L sur la période de référence (≥ 30 ans) :
+1. niveau (critère CatNat de Météo-France : indice moyen sur 3 mois, classé sur 50 ans) : minimum annuel de l'indice ; niveau de retour = −GEV des valeurs opposées ;
+2. intensité cumulée (« magnitude » de la CCR ; Barthelemy et al., 2024) : somme annuelle des écarts de l'indice sous un seuil de percentile ;
+3. variation (retrait après gonflement ; mouvement vertical de Corti et al., 2011) : chute maximale de l'indice dans une fenêtre glissante (plus haut valeur avant la valeur
+   courante moins la valeur courante), maximum annuel.
+Susceptibilité du terrain : argile 0-100 cm (OpenLandMap ou SoilGrids, au choix) en 4 classes (repères de texture USDA à calibrer sur la carte d'exposition du BRGM) ; facteurs
+aggravants (+1 chacun, seulement si l'argile est déjà présente) : arbre à proximité (part de pixels WorldCover « arbres » dans un disque de rayon k × H, H hauteur d'arbre
+adulte supposée ; DGALN, 2004 : 1 H pour un arbre isolé, 1,5 H pour une haie) et pente (Copernicus GLO-30, 30 m) au-dessus d'un seuil.
+
+NON testé en réel (réseau bloqué). Limites : mailles de 11 km pour l'aléa, 250 m pour l'argile, 30 m pour la pente : pas d'échelle du bâtiment ; l'argile n'est pas la minéralogie
+(smectite) ; pas de courbe dommage-indice publiée en accès libre ; seuils de pente et d'arbres sans référence chiffrée trouvée (hypothèses CatMap).
+"""
+from __future__ import annotations
+
+import math
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from statistics import NormalDist
+from typing import Callable, Optional
+
+import numpy as np
+import pandas as pd
+
+from . import coastalhazard as ch
+from . import rainfall as rf
+from . import runoff as rs
+
+RISK = "secheresse"
+TileError = ch.TileError
+STATUS = "secheresse_statut"
+ERA5_MONTHLY = "ECMWF/ERA5_LAND/MONTHLY_AGGR"
+LAYERS = {1: (0, 7), 2: (7, 28), 3: (28, 100), 4: (100, 289)}                 # cm
+DEPTHS = {"deep": (3, 4), "root": (1, 2, 3), "all": (1, 2, 3, 4), "bottom": (4,)}
+DEPTH_LABEL = {"deep": "28–289 cm (couches 3 et 4)", "root": "0–100 cm (couches 1 à 3)", "all": "0–289 cm (4 couches)", "bottom": "100–289 cm (couche 4)"}
+INDEXES = {"swi": "SWI relatif (0 à 1, min-max par maille)", "sswi": "SSWI (standardisé par mois calendaire)"}
+INDICATORS = {"niveau": "Niveau (minimum annuel, façon CatNat)", "intensite": "Intensité cumulée (façon CCR)", "variation": "Variation (chute maximale)"}
+OL_ASSET = "OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02"             # bandes b0, b10, b30, b60, b100, b200 (% kg/kg)
+OL_DEPTHS = {"b0": 0, "b10": 10, "b30": 30, "b60": 60, "b100": 100, "b200": 200}
+SG_ASSET = "projects/soilgrids-isric/clay_mean"                               # g/kg ; noms de bandes non documentés : lus par expression régulière
+DEM_ASSET = "COPERNICUS/DEM/GLO30"
+CLAY_SOURCES = {"ol": "OpenLandMap (250 m, % kg/kg)", "sg": "SoilGrids 2.0 (250 m, g/kg)", "mean": "Moyenne des deux"}
+CLAY_THRESHOLDS = (20.0, 27.0, 40.0)         # % : repères de texture USDA (sablo-argileux ≥ 20, argilo-limoneux ≥ 27, argileux ≥ 40) ; à calibrer
+BRGM_LABELS = {0: "nulle", 1: "faible", 2: "moyenne", 3: "forte"}
+START_YEAR, END_YEAR = 1951, 2025
+REF_YEARS = 50
+TREE_CLASS = 10
+TREE_H_DEFAULT = 15.0
+TREE_MIN_SHARE = 0.10
+SLOPE_DEG_DEFAULT = 5.0
+CHUNK, WORKERS = 40, 4
+
+
+def col(ind: str, idx: str, T: int) -> str:
+    return f"{RISK}_{ind}_{idx}_RP{int(T)}"
+
+
+COLS = {"clay_ol": "secheresse_argile_ol_pct", "clay_sg": "secheresse_argile_sg_pct", "clay": "secheresse_argile_pct", "clay_cls": "secheresse_argile_classe",
+        "tree": "secheresse_arbre_part", "tree_f": "secheresse_arbre", "slope": "secheresse_pente_deg", "slope_f": "secheresse_pente_forte",
+        "susc": "secheresse_susceptibilite", "susc_cls": "secheresse_susceptibilite_classe", "years": "secheresse_nb_annees"}
+
+
+# ───────────────────────────── indices (fonctions pures) ─────────────────────────────
+def trailing_mean(x: np.ndarray, k: int) -> np.ndarray:
+    out = np.full(len(x), np.nan)
+    for i in range(k - 1, len(x)):
+        w = x[i - k + 1:i + 1]
+        if np.all(np.isfinite(w)):
+            out[i] = w.mean()
+    return out
+
+
+def swi_relative(theta: np.ndarray, ref: np.ndarray, k: int = 3) -> np.ndarray:
+    lo, hi = np.nanmin(theta[ref]), np.nanmax(theta[ref])
+    if not np.isfinite(lo) or hi - lo < 1e-9:
+        return np.full(len(theta), np.nan)
+    return trailing_mean((theta - lo) / (hi - lo), k)
+
+
+def sswi(theta: np.ndarray, months: np.ndarray, ref: np.ndarray, k: int = 3) -> np.ndarray:
+    """Moyenne mobile sur k mois, puis par mois calendaire : p = rang de Weibull (i / (n + 1), égalités au rang moyen) dans l'échantillon de référence, SSWI = Φ⁻¹(p)."""
+    s = trailing_mean(theta, k)
+    out = np.full(len(s), np.nan)
+    nd = NormalDist()
+    for m in range(1, 13):
+        sel = months == m
+        sample = np.sort(s[sel & ref & np.isfinite(s)])
+        n = len(sample)
+        if n < 10:
+            continue
+        for i in np.nonzero(sel & np.isfinite(s))[0]:
+            lo, hi = np.searchsorted(sample, s[i], "left"), np.searchsorted(sample, s[i], "right")
+            p = ((lo + hi + 1) / 2.0) / (n + 1)
+            out[i] = nd.inv_cdf(min(max(p, 1.0 / (n + 1)), n / (n + 1.0)))
+    return out
+
+
+def annual_level(s: np.ndarray, years: np.ndarray, y_list) -> np.ndarray:
+    return np.array([np.nanmin(s[years == y]) if np.any(np.isfinite(s[years == y])) else np.nan for y in y_list])
+
+
+def annual_intensity(s: np.ndarray, years: np.ndarray, ref: np.ndarray, y_list, pct: float) -> np.ndarray:
+    thr = np.nanpercentile(s[ref], pct)
+    return np.array([np.nansum(np.maximum(0.0, thr - s[years == y])) if np.any(np.isfinite(s[years == y])) else np.nan for y in y_list])
+
+
+def annual_variation(s: np.ndarray, years: np.ndarray, y_list, window: int) -> np.ndarray:
+    """Chute maximale : max sur la fenêtre de ``window`` mois se terminant au mois courant moins la valeur du mois courant ; maximum sur les mois de l'année."""
+    drop = np.full(len(s), np.nan)
+    for j in range(len(s)):
+        w = s[max(0, j - window + 1):j + 1]
+        if np.isfinite(s[j]) and np.any(np.isfinite(w)):
+            drop[j] = np.nanmax(w) - s[j]
+    return np.array([np.nanmax(drop[years == y]) if np.any(np.isfinite(drop[years == y])) else np.nan for y in y_list])
+
+
+def return_levels(annual: np.ndarray, kind: str, periods) -> dict:
+    """Niveaux de retour par GEV (moments L). Niveau : séries de minimums → on ajuste −x puis on change le signe. Vide si moins de MIN_YEARS valeurs."""
+    x = np.asarray(annual, float)
+    x = x[np.isfinite(x)]
+    if len(x) < rf.MIN_YEARS:
+        return {T: None for T in periods}
+    y = -x if kind == "niveau" else x
+    loc, sc, k = rf.gev_fit(y[None, :])
+    out = {}
+    for T in periods:
+        v = float(rf.return_level(loc, sc, k, T)[0])
+        out[T] = round(-v if kind == "niveau" else v, 4)
+    return out
+
+
+def indicators(theta: np.ndarray, years: np.ndarray, months: np.ndarray, idx: str, ind: str, ref_years: tuple, k: int, pct: float, window: int, periods) -> dict:
+    ref = (years >= ref_years[0]) & (years <= ref_years[1])
+    if not np.any(np.isfinite(theta[ref])) or np.nanmax(theta[ref]) - np.nanmin(theta[ref]) < 1e-9:
+        return {T: None for T in periods}                      # série constante (désert, glace) : aucun indice
+    s = swi_relative(theta, ref, k) if idx == "swi" else sswi(theta, months, ref, k)
+    ylist = list(range(ref_years[0], ref_years[1] + 1))
+    if not np.any(np.isfinite(s)):
+        return {T: None for T in periods}
+    ann = {"niveau": lambda: annual_level(s, years, ylist), "intensite": lambda: annual_intensity(s, years, ref, ylist, pct),
+           "variation": lambda: annual_variation(s, years, ylist, window)}[ind]()
+    return return_levels(ann, ind, periods)
+
+
+# ───────────────────────────── susceptibilité (fonctions pures) ─────────────────────────────
+def clay_class(c, thr: tuple = CLAY_THRESHOLDS) -> Optional[int]:
+    v = rs._num(c)
+    return None if v is None else int(sum(v >= t for t in thr))
+
+
+def depth_weights(depths: dict, top: float = 0.0, bottom: float = 100.0) -> dict:
+    """Poids par intégration trapézoïdale des profondeurs standard (cm) sur [top, bottom]."""
+    names = sorted(depths, key=depths.get)
+    ds = [depths[n] for n in names]
+    w = {n: 0.0 for n in names}
+    for i in range(len(ds) - 1):
+        a, b = max(ds[i], top), min(ds[i + 1], bottom)
+        if b > a:
+            f = (b - a) / 2.0
+            w[names[i]] += f
+            w[names[i + 1]] += f
+    s = sum(w.values())
+    return {n: v / s for n, v in w.items() if v > 0}
+
+
+def sg_weights(names: list, top: float = 0.0, bottom: float = 100.0) -> dict:
+    """Poids par épaisseur de recouvrement des intervalles ``a-bcm`` des noms de bandes SoilGrids."""
+    w = {}
+    for n in names:
+        m = re.search(r"(\d+)-(\d+)cm", str(n))
+        if m:
+            a, b = max(float(m.group(1)), top), min(float(m.group(2)), bottom)
+            if b > a:
+                w[n] = b - a
+    s = sum(w.values())
+    return {n: v / s for n, v in w.items()} if s else {}
+
+
+def susceptibility(cls: Optional[int], tree: Optional[bool], slope: Optional[bool]) -> Optional[int]:
+    """Score = classe d'argile (0 à 3) + 1 si arbre proche + 1 si pente forte, les aggravants ne comptant que si l'argile est déjà présente (classe ≥ 1)."""
+    if cls is None:
+        return None
+    return cls + (int(bool(tree)) + int(bool(slope)) if cls >= 1 else 0)
+
+
+def susc_class(score: Optional[int]) -> Optional[str]:
+    return None if score is None else BRGM_LABELS[min(3, score)]
+
+
+def brgm_class(text) -> Optional[int]:
+    t = str(text or "").lower()
+    if not t.strip():
+        return None
+    for lab, v in (("fort", 3), ("moyen", 2), ("faible", 1), ("nul", 0), ("non concern", 0)):
+        if lab in t:
+            return v
+    return None
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    return pd.Series(x).rank(method="average").to_numpy()
+
+
+def calibrate(clay: np.ndarray, brgm: np.ndarray) -> dict:
+    """Compare une teneur en argile aux classes BRGM (0 à 3) : corrélation de Spearman, AUC (classe ≥ 2 contre < 2), médianes par classe, et seuils
+    « quantiles appariés » (les parts de points par classe de l'argile reproduisent celles du BRGM)."""
+    ok = np.isfinite(clay) & np.isfinite(brgm)
+    c, b = clay[ok], brgm[ok].astype(int)
+    out = {"n": int(ok.sum())}
+    if out["n"] < 10 or len(set(b)) < 2:
+        return {**out, "erreur": "au moins 10 points avec au moins 2 classes BRGM différentes sont nécessaires"}
+    rc, rb = _ranks(c), _ranks(b.astype(float))
+    out["spearman"] = round(float(np.corrcoef(rc, rb)[0, 1]), 3)
+    pos, neg = c[b >= 2], c[b < 2]
+    if len(pos) and len(neg):
+        r = _ranks(np.concatenate([pos, neg]))
+        out["auc"] = round(float((r[:len(pos)].sum() - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))), 3)
+    out["mediane_par_classe"] = {BRGM_LABELS[k]: round(float(np.median(c[b == k])), 1) for k in sorted(set(b))}
+    cum = np.cumsum([np.mean(b == k) for k in (0, 1, 2)])
+    out["seuils_apparies"] = [round(float(np.quantile(c, q)), 1) for q in cum]
+    pred = np.array([clay_class(v) for v in c])
+    out["accord_seuils_par_defaut"] = round(float(np.mean(pred == b)), 3)
+    return out
+
+
+# ───────────────────────────── lecture dans Earth Engine ─────────────────────────────
+def _theta_image(ee, layers: tuple):
+    th = {i: LAYERS[i][1] - LAYERS[i][0] for i in layers}
+    tot = float(sum(th.values()))
+
+    def f(img):
+        s = None
+        for i in layers:
+            b = img.select(f"volumetric_soil_water_layer_{i}").multiply(th[i] / tot)
+            s = b if s is None else s.add(b)
+        return s.rename("s").copyProperties(img, ["system:time_start"])
+    return f
+
+
+def _fetch_series(ee, pts: list, layers: tuple, y0: int, y1: int):
+    coll = ee.ImageCollection(ERA5_MONTHLY).filterDate(f"{y0}-01-01", f"{y1 + 1}-01-01").sort("system:time_start").map(_theta_image(ee, layers))
+    times = coll.aggregate_array("system:time_start").getInfo()
+    stack = coll.toBands()
+    names = stack.bandNames().getInfo()
+    feats = [ee.Feature(ee.Geometry.Point([lo, la]), {"k": int(k)}) for k, lo, la in pts]
+    res = stack.reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.first().forEach(names), scale=rf.SCALE_M).getInfo()
+    out = {}
+    for f in res.get("features", []):
+        pr = f.get("properties", {})
+        out[int(pr["k"])] = np.array([np.nan if pr.get(n) is None else float(pr[n]) for n in names], float)
+    return times, out
+
+
+def _ol_image(ee):
+    img = ee.Image(OL_ASSET)
+    w = depth_weights(OL_DEPTHS)
+    return ee.Image.cat([img.select(n).multiply(v) for n, v in w.items()]).reduce(ee.Reducer.sum()).rename("clay_ol")
+
+
+def _sg_image(ee):
+    img = ee.Image(SG_ASSET)
+    w = sg_weights(img.bandNames().getInfo())
+    if not w:
+        raise ValueError("bandes d'argile SoilGrids non reconnues")
+    return ee.Image.cat([img.select(n).multiply(v / 10.0) for n, v in w.items()]).reduce(ee.Reducer.sum()).rename("clay_sg")
+
+
+def _optional(ee, build):
+    try:
+        img = build()
+        img.bandNames().getInfo()
+        return img
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+def _static_layers(ee):
+    """(image, jeux lus) : argile OpenLandMap, argile SoilGrids, pente GLO-30 ; chaque jeu illisible est écarté."""
+    got, ok = [], {}
+    dem = lambda: ee.Terrain.slope(ee.ImageCollection(DEM_ASSET).select("DEM").mosaic().setDefaultProjection(ee.Projection("EPSG:4326").atScale(30))).rename("slope")  # noqa: E731
+    for k, b in (("clay_ol", lambda: _ol_image(ee)), ("clay_sg", lambda: _sg_image(ee)), ("slope", dem)):
+        img = _optional(ee, b)
+        ok[k] = img is not None
+        if img is not None:
+            got.append(img)
+    return (ee.Image.cat(got) if got else None), ok
+
+
+def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float) -> dict:
+    out = {int(k): {} for k, _, _ in pts}
+    if layers is not None:
+        names = [k for k in ("clay_ol", "clay_sg", "slope") if ok.get(k)]
+        feats = [ee.Feature(ee.Geometry.Point([lo, la]), {"k": int(k)}) for k, lo, la in pts]
+        res = layers.select(names).reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.first().forEach(names), scale=30).getInfo()
+        for f in res.get("features", []):
+            pr = f.get("properties", {})
+            out[int(pr["k"])].update({n: pr.get(n) for n in names})
+    tree = ee.ImageCollection(rs.WORLDCOVER_ASSET).first().select("Map").eq(TREE_CLASS).rename("tree")
+    feats = [ee.Feature(ee.Geometry.Point([lo, la]).buffer(tree_r), {"k": int(k)}) for k, lo, la in pts]
+    res = tree.reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.mean(), scale=10).getInfo()
+    for f in res.get("features", []):
+        pr = f.get("properties", {})
+        out[int(pr["k"])]["tree"] = pr.get("mean")
+    return out
+
+
+def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[str], ee_account, indexes: list, inds: list, periods: Optional[list] = None,
+             depth: str = "deep", k: int = 3, ref_end: int = END_YEAR, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
+             clay_thr: tuple = CLAY_THRESHOLDS, tree_h: float = TREE_H_DEFAULT, tree_factor: float = 1.0, tree_share: float = TREE_MIN_SHARE,
+             slope_thr: float = SLOPE_DEG_DEFAULT, on_progress: Optional[Callable[[int, int], None]] = None, chunk: int = CHUNK,
+             workers: int = WORKERS) -> tuple[pd.DataFrame, dict]:
+    periods = list(periods or rf.RETURN_PERIODS)
+    if depth not in DEPTHS or clay_source not in CLAY_SOURCES or not indexes or not inds:
+        raise ValueError("paramètre inconnu (profondeur, source d'argile, indice ou indicateur).")
+    if any(i not in INDEXES for i in indexes) or any(i not in INDICATORS for i in inds):
+        raise ValueError("indice ou indicateur inconnu.")
+    ref = (ref_end - REF_YEARS + 1, ref_end)
+    if ref[0] < START_YEAR or ref_end > END_YEAR or k not in (1, 2, 3, 4, 6, 12) or not 1 <= pct <= 50 or not 2 <= window <= 24:
+        raise ValueError("période de référence, échelle (mois), percentile (1 à 50) ou fenêtre (2 à 24 mois) invalide.")
+    out = df.copy().reset_index(drop=True)
+    lat = pd.to_numeric(out[lat_col], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(out[lon_col], errors="coerce").to_numpy(float)
+    valid = np.isfinite(lat) & np.isfinite(lon) & (abs(lat) <= 90) & (abs(lon) <= 180)
+    ch.init_ee(ee_project, ee_account)
+    ee = ch._ee()
+    static, ok = _static_layers(ee)
+    keys: dict = {}
+    for i in np.nonzero(valid)[0]:
+        keys.setdefault((round(float(lat[i]), 4), round(float(lon[i]), 4)), []).append(int(i))
+    uniq = list(keys)
+    batches = [[(j, uniq[j][1], uniq[j][0]) for j in range(a, min(len(uniq), a + chunk))] for a in range(0, len(uniq), chunk)]
+    tree_r = float(tree_h) * float(tree_factor)
+    series: dict = {}
+    stat: dict = {}
+    failed: dict = {}
+    times_ref: list = []
+    done = 0
+
+    def work(b):
+        t, s = _fetch_series(ee, b, DEPTHS[depth], START_YEAR, END_YEAR)
+        return t, s, _fetch_static(ee, b, static, ok, tree_r)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futs = {pool.submit(work, b): b for b in batches}
+        for fu in as_completed(futs):
+            b = futs[fu]
+            try:
+                t, s, st_ = fu.result()
+                times_ref = times_ref or t
+                series.update(s)
+                stat.update(st_)
+            except Exception as e:                              # noqa: BLE001
+                for kk, _, _ in b:
+                    failed[kk] = f"{type(e).__name__}: {str(e)[:160]}"
+            done += 1
+            if on_progress:
+                on_progress(done, len(batches))
+    dts = [datetime.fromtimestamp(t / 1000.0, tz=timezone.utc) for t in times_ref]
+    years = np.array([d.year for d in dts])
+    months = np.array([d.month for d in dts])
+    new = {c: [None] * len(out) for c in COLS.values()}
+    for ind in inds:
+        for idx in indexes:
+            for T in periods:
+                new[col(ind, idx, T)] = [None] * len(out)
+    status = ["ok"] * len(out)
+    n_sea = n_const = 0
+    for j, idxs in enumerate(keys.values()):
+        if j in failed:
+            for i in idxs:
+                status[i] = "échec Earth Engine : " + failed[j]
+            continue
+        theta = series.get(j)
+        if theta is None or len(theta) != len(years) or not np.any(np.isfinite(theta)):
+            n_sea += len(idxs)
+            for i in idxs:
+                status[i] = "hors terre ou hors couverture (ERA5-Land sans valeur)"
+            continue
+        res = {}
+        for idx in indexes:
+            for ind in inds:
+                res[(ind, idx)] = indicators(theta, years, months, idx, ind, ref, k, pct, window, periods)
+        if all(v is None for r in res.values() for v in r.values()):
+            n_const += len(idxs)
+            for i in idxs:
+                status[i] = "série constante ou trop courte (désert, glace ?)"
+            continue
+        s_ = stat.get(j, {})
+        ol, sg_ = rs._num(s_.get("clay_ol")), rs._num(s_.get("clay_sg"))
+        c = {"ol": ol, "sg": sg_, "mean": None if ol is None or sg_ is None else (ol + sg_) / 2.0}[clay_source]
+        cc = clay_class(c, clay_thr)
+        tr, sl = rs._num(s_.get("tree")), rs._num(s_.get("slope"))
+        tf = None if tr is None else tr >= tree_share
+        sf = None if sl is None else sl >= slope_thr
+        sc = susceptibility(cc, tf, sf)
+        fill = {COLS["clay_ol"]: ol, COLS["clay_sg"]: sg_, COLS["clay"]: c, COLS["clay_cls"]: cc, COLS["tree"]: tr, COLS["tree_f"]: tf, COLS["slope"]: sl,
+                COLS["slope_f"]: sf, COLS["susc"]: sc, COLS["susc_cls"]: susc_class(sc), COLS["years"]: ref[1] - ref[0] + 1}
+        for (ind, idx), r in res.items():
+            for T, v in r.items():
+                fill[col(ind, idx, T)] = v
+        for c_, v in fill.items():
+            for i in idxs:
+                new[c_][i] = v
+    for i in range(len(out)):
+        if not valid[i]:
+            status[i] = "coordonnées invalides"
+    for c_, v in new.items():
+        out[c_] = v
+    out[STATUS] = status
+    return out, {"points": len(out), "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "echecs": len(failed), "hors_terre": n_sea, "constantes": n_const,
+                 "jeux": ok, "periode_reference": ref, "indices": indexes, "indicateurs": inds, "profondeur": depth, "echelle_mois": k}
+
+
+def diagnose(ee_project: Optional[str], ee_account) -> list:
+    rows = []
+
+    def add(step, ok, detail=""):
+        rows.append({"étape": step, "résultat": "OK" if ok else "ÉCHEC", "détail": detail})
+    try:
+        ch.init_ee(ee_project, ee_account)
+        ee = ch._ee()
+    except Exception as e:                                      # noqa: BLE001
+        add("authentification Earth Engine", False, str(e)[:200])
+        return rows
+    add("authentification Earth Engine", True)
+    try:
+        n = ee.ImageCollection(ERA5_MONTHLY).filterDate("1951-01-01", "2026-01-01").size().getInfo()
+        add("humidité du sol ERA5-Land mensuelle", n == 900, f"{n} mois lus de 1951 à 2025 (900 attendus)")
+    except Exception as e:                                      # noqa: BLE001
+        add("humidité du sol ERA5-Land mensuelle", False, f"{type(e).__name__}: {str(e)[:160]}")
+    try:
+        layers, ok = _static_layers(ee)
+        for k_, lab in (("clay_ol", "argile OpenLandMap"), ("clay_sg", "argile SoilGrids"), ("slope", "pente Copernicus GLO-30")):
+            add(f"jeu {lab}", ok.get(k_, False), "" if ok.get(k_) else "illisible : facteur écarté")
+        try:
+            add("bandes SoilGrids", True, ", ".join(map(str, ee.Image(SG_ASSET).bandNames().getInfo())))
+        except Exception as e:                                  # noqa: BLE001
+            add("bandes SoilGrids", False, f"{type(e).__name__}: {str(e)[:120]}")
+        places = {"Beauce (peu argileux)": (48.2, 1.8), "Sud de Toulouse (argileux)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
+        pts = [(i, lo, la) for i, (la, lo) in enumerate(places.values())]
+        st_ = _fetch_static(ee, pts, layers, ok, 15.0)
+        for i, nm in enumerate(places):
+            v = st_.get(i, {})
+            add(f"valeurs : {nm}", any(v.get(x) is not None for x in ("clay_ol", "clay_sg")),
+                ", ".join(f"{x} {None if v.get(x) is None else round(float(v[x]), 2)}" for x in ("clay_ol", "clay_sg", "slope", "tree")))
+    except Exception as e:                                      # noqa: BLE001
+        add("lecture des jeux statiques", False, f"{type(e).__name__}: {str(e)[:160]}")
+    return rows
