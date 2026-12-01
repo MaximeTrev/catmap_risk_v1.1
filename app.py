@@ -5321,16 +5321,16 @@ def _secheresse_section():
                "(lues par leur nom, voir le diagnostic).\n\n"
                "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM." + _clay_calib_note() + "\n\n"
                + refs_themes(("OpenLandMap", ["openlandmap"]), ("SoilGrids", ["soilgrids"]), ("Classes de texture", ["usda"])), wide=True, label_style="font-size:.875rem")
-    d1, d2 = st.columns(2)
+    d1, d2 = st.columns([1, 2])
     with d1:
         clay_src = _select_help("Source d'argile", "OpenLandMap, SoilGrids ou moyenne des deux." + _clay_calib_note(), list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
     calib_thr, calib_origin = dg.thresholds_for(clay_src)
     t1, t2, t3 = d2.columns(3)
-    thr = (_num_help(t1, "Seuil classe 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Valeur par défaut : table de calibrage BRGM si elle existe, sinon repère USDA (20 %).",
+    thr = (_num_help(t1, "Seuil 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Valeur par défaut : table de calibrage BRGM si elle existe, sinon repère USDA (20 %).",
                      min_value=1.0, max_value=99.0, value=float(calib_thr[0]), step=1.0, key=f"sc_t1_{clay_src}"),
-           _num_help(t2, "Seuil classe 2 (%)", "Argile ≥ ce seuil : classe 2 (moyenne). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (27 %).", left=True,
+           _num_help(t2, "Seuil 2 (%)", "Argile ≥ ce seuil : classe 2 (moyenne). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (27 %).", left=True,
                      min_value=1.0, max_value=99.0, value=float(calib_thr[1]), step=1.0, key=f"sc_t2_{clay_src}"),
-           _num_help(t3, "Seuil classe 3 (%)", "Argile ≥ ce seuil : classe 3 (forte). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (40 %).", left=True,
+           _num_help(t3, "Seuil 3 (%)", "Argile ≥ ce seuil : classe 3 (forte). Valeur par défaut : table de calibrage BRGM, sinon repère USDA (40 %).", left=True,
                      min_value=1.0, max_value=99.0, value=float(calib_thr[2]), step=1.0, key=f"sc_t3_{clay_src}"))
     st.caption(f"Seuils d'argile par défaut : {calib_origin}.")
     _natcal_block()
