@@ -4997,7 +4997,7 @@ def _secheresse_section():
                "*Avantage* : couverture mondiale ; SoilGrids fournit une incertitude (non utilisée).\n\n"
                "*Limites* : l'argile n'est pas la minéralogie (smectite) qui pilote le gonflement ; 250 m n'est pas l'échelle d'une parcelle ; bandes SoilGrids non documentées "
                "(lues par leur nom, voir le diagnostic).\n\n"
-               "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM (bouton plus bas).\n\n"
+               "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM.\n\n"
                + refs_themes(("OpenLandMap", ["openlandmap"]), ("SoilGrids", ["soilgrids"]), ("Classes de texture", ["usda"])), wide=True, label_style="font-size:.875rem")
     d1, d2 = st.columns(2)
     with d1:
@@ -5022,7 +5022,7 @@ def _secheresse_section():
     with f2:
         tfac = _select_help("Distance de la règle", "Rayon du disque = facteur × hauteur d'arbre. DGALN (2004) : 1 H pour un arbre isolé, 1,5 H pour une haie.", [1.0, 1.5],
                             key="sc_tf", format_func=lambda v: "1 H (arbre isolé)" if v == 1.0 else "1,5 H (haie)")
-    tsh = _num_help(f3, "Part d'arbres minimale (0 à 1)", "Part de pixels « arbres » dans le disque à partir de laquelle on retient « arbre à proximité ».", left=True,
+    tsh = _num_help(f3, "% d'arbre min (0 à 1)", "Part de pixels « arbres » dans le disque à partir de laquelle on retient « arbre à proximité ».", left=True,
                     min_value=0.01, max_value=1.0, value=dg.TREE_MIN_SHARE, step=0.05, key="sc_ts")
     sth = _num_help(f4, "Pente forte à partir de (°)", "Seuil de pente du facteur aggravant. Aucun seuil publié trouvé : 5° est une valeur de départ.", left=True, min_value=0.5,
                     max_value=45.0, value=dg.SLOPE_DEG_DEFAULT, step=0.5, key="sc_st")
