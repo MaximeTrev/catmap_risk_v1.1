@@ -133,7 +133,7 @@ REFS = {
               "distance au bâtiment d'au moins 1 H pour un arbre isolé et 1,5 H pour une haie (H = hauteur adulte), sauf écran antiracines de 2 m ; "
               "sur terrain en pente, fondations plus profondes côté aval."],
     "openlandmap": ["OpenLandMap : teneur en argile (% kg/kg) à 250 m, profondeurs standard 0, 10, 30, 60, 100 et 200 cm (v02), licence CC-BY-SA 4.0 ; jeu Earth "
-                    "Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02 (référence de l'article à compléter)."],
+                    "Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02."],
     "soilgrids": ["Poggio, L., et al. (2021). SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty. *SOIL*, 7, 217–240. "
                   "doi:10.5194/soil-7-217-2021 (argile en g/kg, 250 m, licence CC BY 4.0 ; jeu Earth Engine projects/soilgrids-isric/clay_mean)."],
     "glo30": ["Copernicus DEM GLO-30 (ESA / Airbus) : modèle numérique de surface mondial à 30 m (jeu Earth Engine COPERNICUS/DEM/GLO30) ; contient la canopée et le bâti."],
@@ -171,7 +171,7 @@ CITES = {
     "corti": ["Corti, T., Wüest, M., Bresch, D., & Seneviratne, S. I. (2011). Drought-induced building damages from simulations at regional scale. *Natural Hazards "
               "and Earth System Sciences*, 11, 3335–3342."],
     "gev": REFS["gev"],
-    "openlandmap": ["OpenLandMap, teneur en argile (% kg/kg), v02, jeu Earth Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02 (référence de l'article à compléter)."],
+    "openlandmap": ["OpenLandMap, teneur en argile (% kg/kg), v02, jeu Earth Engine OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02."],
     "soilgrids": ["Poggio, L., et al. (2021). SoilGrids 2.0: producing soil information for the globe with quantified spatial uncertainty. *SOIL*, 7, 217–240. "
                   "doi:10.5194/soil-7-217-2021."],
     "usda": ["Soil Survey Division Staff (1993). *Soil Survey Manual*, USDA Handbook 18."],
