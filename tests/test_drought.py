@@ -1,0 +1,144 @@
+import unittest
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+from catmap import drought as dr
+
+YRS = np.repeat(np.arange(1951, 2026), 12)
+MON = np.tile(np.arange(1, 13), 75)
+
+
+def series(dry_year=2003, seed=0):
+    rng = np.random.default_rng(seed)
+    th = 0.3 + 0.05 * np.cos((MON - 1) / 12 * 2 * np.pi) + rng.normal(0, 0.02, len(YRS))
+    th[(YRS == dry_year) & (MON >= 6) & (MON <= 9)] -= 0.12
+    return th
+
+
+class TestIndices(unittest.TestCase):
+    def test_trailing_mean(self):
+        m = dr.trailing_mean(np.array([1.0, 2, 3, 4]), 2)
+        self.assertTrue(np.isnan(m[0]))
+        self.assertEqual(list(m[1:]), [1.5, 2.5, 3.5])
+
+    def test_swi_range_and_constant(self):
+        ref = YRS >= 1976
+        s = dr.swi_relative(series(), ref, 1)
+        self.assertGreaterEqual(np.nanmin(s[ref]), -1e-9)
+        self.assertLessEqual(np.nanmax(s[ref]), 1 + 1e-9)
+        self.assertTrue(np.all(np.isnan(dr.swi_relative(np.full(len(YRS), 0.3), ref, 3))))
+
+    def test_sswi_standardised(self):
+        ref = YRS >= 1976
+        s = dr.sswi(series(), MON, ref, 3)
+        self.assertLess(abs(np.nanmean(s[ref])), 0.1)
+        self.assertAlmostEqual(np.nanstd(s[ref]), 1.0, delta=0.15)
+        self.assertLess(np.nanmin(s[(YRS == 2003)]), -2.0)
+
+    def test_levels_order(self):
+        for idx in ("swi", "sswi"):
+            lv = dr.indicators(series(), YRS, MON, idx, "niveau", (1976, 2025), 3, 20, 12, [2, 10, 50])
+            self.assertGreaterEqual(lv[2], lv[10])       # niveau plus bas pour une période de retour plus longue
+            self.assertGreaterEqual(lv[10], lv[50])
+            for ind in ("intensite", "variation"):
+                v = dr.indicators(series(), YRS, MON, idx, ind, (1976, 2025), 3, 20, 12, [2, 10, 50])
+                self.assertLessEqual(v[2], v[10])
+                self.assertLessEqual(v[10], v[50])
+
+    def test_variation_is_drop_after_peak(self):
+        s = np.full(24, 0.5)
+        s[3], s[9] = 0.9, 0.1
+        y = np.repeat([2000, 2001], 12)
+        self.assertAlmostEqual(dr.annual_variation(s, y, [2000], 12)[0], 0.8)
+        s2 = s.copy()
+        s2[3], s2[9] = 0.1, 0.9        # le bas vient avant le haut : pas de chute de 0,8
+        self.assertLess(dr.annual_variation(s2, y, [2000], 12)[0], 0.5)
+
+    def test_too_short(self):
+        self.assertEqual(dr.return_levels(np.arange(10.0), "niveau", [10]), {10: None})
+
+
+class TestSusceptibility(unittest.TestCase):
+    def test_clay_classes(self):
+        self.assertEqual([dr.clay_class(c) for c in (10, 20, 30, 45)], [0, 1, 2, 3])
+        self.assertIsNone(dr.clay_class(None))
+
+    def test_weights(self):
+        w = dr.depth_weights(dr.OL_DEPTHS)
+        self.assertAlmostEqual(sum(w.values()), 1.0)
+        self.assertNotIn("b200", w)
+        sg = dr.sg_weights(["clay_0-5cm_mean", "clay_60-100cm_mean", "clay_100-200cm_mean"])
+        self.assertAlmostEqual(sum(sg.values()), 1.0)
+        self.assertNotIn("clay_100-200cm_mean", sg)
+
+    def test_aggravating_only_if_clay(self):
+        self.assertEqual(dr.susceptibility(0, True, True), 0)
+        self.assertEqual(dr.susceptibility(1, True, False), 2)
+        self.assertEqual(dr.susceptibility(2, True, True), 4)
+        self.assertEqual(dr.susc_class(4), "forte")
+        self.assertIsNone(dr.susceptibility(None, True, True))
+
+    def test_brgm_text(self):
+        self.assertEqual([dr.brgm_class(t) for t in ("Exposition forte", "exposition moyenne", "Exposition faible", "a priori nulle", "", None)],
+                         [3, 2, 1, 0, None, None])
+
+    def test_calibrate(self):
+        rng = np.random.default_rng(1)
+        b = rng.integers(0, 4, 400).astype(float)
+        c = 10 + 12 * b + rng.normal(0, 4, 400)
+        r = dr.calibrate(c, b)
+        self.assertGreater(r["spearman"], 0.7)
+        self.assertGreater(r["auc"], 0.85)
+        self.assertEqual(len(r["seuils_apparies"]), 3)
+        self.assertLess(r["seuils_apparies"][0], r["seuils_apparies"][2])
+        self.assertIn("erreur", dr.calibrate(np.array([1.0, 2.0]), np.array([0.0, 1.0])))
+
+
+class TestEstimate(unittest.TestCase):
+    def _run(self, **kw):
+        d = pd.DataFrame({"lat": [43.0, -10.0, 44.0, "x"], "lon": [1.0, 1.0, 1.0, 1]})
+        times = [int(pd.Timestamp(year=int(y), month=int(m), day=1, tz="UTC").timestamp() * 1000) for y, m in zip(YRS, MON)]
+
+        def fake_series(ee, pts, layers, y0, y1):
+            out = {}
+            for k, lo, la in pts:
+                out[k] = np.full(len(YRS), np.nan) if la < 0 else (np.full(len(YRS), 0.3) if la > 43.5 else series())
+            return times, out
+
+        def fake_static(ee, pts, layers, ok, r):
+            return {k: {"clay_ol": 45.0, "clay_sg": 35.0, "slope": 8.0, "tree": 0.3} for k, _, _ in pts}
+        with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", return_value=mock.MagicMock()), \
+                mock.patch.object(dr, "_static_layers", return_value=(None, {"clay_ol": True, "clay_sg": True, "slope": True})), \
+                mock.patch.object(dr, "_fetch_series", side_effect=fake_series), mock.patch.object(dr, "_fetch_static", side_effect=fake_static):
+            return dr.estimate(d, "lat", "lon", "p", {"x": 1}, kw.pop("indexes", ["swi", "sswi"]), kw.pop("inds", ["niveau", "variation"]), [10, 50], **kw)
+
+    def test_columns_and_status(self):
+        out, s = self._run()
+        self.assertEqual(out[dr.STATUS].iloc[0], "ok")
+        self.assertTrue(out[dr.STATUS].iloc[1].startswith("hors terre"))
+        self.assertTrue(out[dr.STATUS].iloc[2].startswith("série constante"))
+        self.assertEqual(out[dr.STATUS].iloc[3], "coordonnées invalides")
+        for c in (dr.col("niveau", "swi", 10), dr.col("variation", "sswi", 50), dr.COLS["susc"]):
+            self.assertIn(c, out.columns)
+        self.assertEqual(out[dr.COLS["clay_cls"]].iloc[0], 3)
+        self.assertEqual(out[dr.COLS["susc"]].iloc[0], 5)            # classe 3 + arbre + pente
+        self.assertEqual(out[dr.COLS["susc_cls"]].iloc[0], "forte")
+        self.assertEqual(s["hors_terre"], 1)
+
+    def test_clay_source_mean(self):
+        out, _ = self._run(clay_source="mean")
+        self.assertEqual(out[dr.COLS["clay"]].iloc[0], 40.0)
+
+    def test_errors(self):
+        with self.assertRaises(ValueError):
+            self._run(depth="x")
+        with self.assertRaises(ValueError):
+            self._run(ref_end=2030)
+        with self.assertRaises(ValueError):
+            self._run(indexes=[])
+
+
+if __name__ == "__main__":
+    unittest.main()
