@@ -4968,22 +4968,28 @@ def _secheresse_section():
                "*Limite* : la littérature ne montre pas qu'elle prédise mieux les sinistres que les deux autres ; à confronter aux données.\n\n"
                + refs_md("catnat_sech", "barthelemy", "corti", "gev", "sswi"), wide=True, label_style="font-size:.875rem")
     c1, c2 = st.columns(2)
-    idxs = c1.multiselect("Indice", list(dg.INDEXES), default=["sswi"], key="sc_idx", format_func=lambda k: dg.INDEXES[k])
-    inds = c2.multiselect("Façons d'étudier l'aléa", list(dg.INDICATORS), default=["niveau", "intensite", "variation"], key="sc_ind", format_func=lambda k: dg.INDICATORS[k])
+    idxs = c1.multiselect("Indice", list(dg.INDEXES), default=["sswi"], key="sc_idx", format_func=lambda k: dg.INDEXES[k],
+                         help="SWI relatif : (θ − θmin) / (θmax − θmin) par maille, lisible mais non comparable entre mailles. SSWI : standardisé par mois calendaire (−1 modéré, −2 extrême), comparable entre climats. Le choix des deux produit les deux jeux de colonnes (suffixes swi et sswi).")
+    inds = c2.multiselect("Façons d'étudier l'aléa", list(dg.INDICATORS), default=["niveau", "intensite", "variation"], key="sc_ind", format_func=lambda k: dg.INDICATORS[k],
+                         help="Niveau : minimum annuel de l'indice (façon CatNat). Intensité : somme annuelle des écarts sous un seuil de percentile (façon CCR). Variation : chute maximale de l'indice sur une fenêtre glissante (retrait après gonflement). Chaque choix ajoute ses colonnes par période de retour.")
     c3, c4, c5 = st.columns(3)
-    depth = c3.selectbox("Couches de sol", list(dg.DEPTHS), key="sc_depth", format_func=lambda k: dg.DEPTH_LABEL[k])
-    kk = c4.selectbox("Échelle de temps (mois)", [1, 2, 3, 4, 6, 12], index=2, key="sc_k")
+    depth = c3.selectbox("Couches de sol", list(dg.DEPTHS), key="sc_depth", format_func=lambda k: dg.DEPTH_LABEL[k],
+                          help="Couches ERA5-Land moyennées (pondérées par l'épaisseur) : 0–7, 7–28, 28–100, 100–289 cm. Les sinistres sont mieux corrélés à la couche profonde (Barthelemy et al., 2024 : 0,8–1,0 m ; CCR : 1,5–2 m) : 28–289 cm par défaut.")
+    kk = c4.selectbox("Échelle de temps (mois)", [1, 2, 3, 4, 6, 12], index=2, key="sc_k",
+                       help="Moyenne mobile de l'indice sur k mois avant analyse. 3 mois : échelle du critère CatNat de Météo-France. 1 mois : plus réactif ; 6 ou 12 mois : sécheresses longues.")
     c5a, c5b = c5.columns(2)
     ref_n = c5a.selectbox("Durée de référence (ans)", list(dg.REF_CHOICES), index=list(dg.REF_CHOICES).index(dg.REF_YEARS), key="sc_refn",
                           help="Série sur laquelle l'indice est normalisé et la loi GEV ajustée. 50 ans : fenêtre de CatNat et de Vidal et al. (2010) ; 30 ans : minimum de l'ajustement ; "
                                "75 ans : toute la série ERA5-Land utilisée (1951-2025).")
-    ref_end = c5b.number_input("Fin de la période", dg.START_YEAR + int(ref_n) - 1, dg.END_YEAR, dg.END_YEAR, 1, key="sc_ref")
+    ref_end = c5b.number_input("Fin de la période", dg.START_YEAR + int(ref_n) - 1, dg.END_YEAR, dg.END_YEAR, 1, key="sc_ref",
+                                help="Dernière année de la série de référence (2025 par défaut) ; elle ne peut pas être antérieure à 1951 + durée − 1.")
     c6, c7, c8 = st.columns(3)
     pct = _num_help(c6, "Percentile du seuil (intensité)", "Seuil de l'intensité cumulée : percentile de l'indice sur la période de référence. Barthelemy et al. (2024) testent 1 à 50 ; "
                     "les seuils bas ciblent les sécheresses rares.", min_value=1.0, max_value=50.0, value=20.0, step=1.0, key="sc_pct")
     win = _num_help(c7, "Fenêtre de la variation (mois)", "Durée sur laquelle on cherche la chute maximale de l'indice (12 = un cycle annuel).", min_value=2, max_value=24, value=12, step=1,
                     key="sc_win")
-    rps = c8.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (2, 10, 50) if T in rf.RETURN_PERIODS], key="sc_rps")
+    rps = c8.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (2, 10, 50) if T in rf.RETURN_PERIODS], key="sc_rps",
+                        help="Périodes de retour demandées (GEV par moments L sur la durée de référence). Au-delà de la durée de la série, le niveau est extrapolé (plus incertain). La période de 1 an n'existe pas.")
     st.markdown("**Terrain : argile et facteurs aggravants**")
     _help_line("Argile : OpenLandMap ou SoilGrids", "Teneur en argile moyenne 0–100 cm. **OpenLandMap** (250 m, % kg/kg, 6 profondeurs 0 à 200 cm, CC-BY-SA 4.0) et **SoilGrids 2.0** "
                "(ISRIC ; 250 m, g/kg, CC BY 4.0) sont mondiaux ; les deux sont des cartes **modélisées** (apprentissage automatique sur des profils de sol), pas des mesures.\n\n"
@@ -4994,10 +5000,11 @@ def _secheresse_section():
                "(bouton ci-dessous) puis à appliquer partout : la calibration française sert à mesurer la pertinence des deux jeux et à fixer des seuils, sans créer de produit national.\n\n"
                + refs_md("openlandmap", "soilgrids", "usda_texture"), wide=True, label_style="font-size:.875rem")
     d1, d2 = st.columns(2)
-    clay_src = d1.selectbox("Source d'argile", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
+    clay_src = d1.selectbox("Source d'argile", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k],
+                         help="Teneur en argile moyenne 0–100 cm. OpenLandMap ou SoilGrids 2.0 (deux cartes modélisées à 250 m, mondiales) ou leur moyenne. Les deux jeux sont colonnes de sortie quoi qu'il arrive, la source choisie fixe la classe d'argile.")
     t1, t2, t3 = d2.columns(3)
-    thr = (t1.number_input("Seuil classe 1 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[0], 1.0, key="sc_t1"), t2.number_input("Seuil classe 2 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[1], 1.0,
-           key="sc_t2"), t3.number_input("Seuil classe 3 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[2], 1.0, key="sc_t3"))
+    thr = (t1.number_input("Seuil classe 1 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[0], 1.0, key="sc_t1", help="Argile ≥ ce seuil : classe 1 (faible). Repère de texture USDA (sablo-argileux ≥ 20 %), à calibrer sur la carte BRGM."), t2.number_input("Seuil classe 2 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[1], 1.0,
+           key="sc_t2", help="Argile ≥ ce seuil : classe 2 (moyenne). Repère USDA (argilo-limoneux ≥ 27 %), à calibrer."), t3.number_input("Seuil classe 3 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[2], 1.0, key="sc_t3", help="Argile ≥ ce seuil : classe 3 (forte). Repère USDA (argileux ≥ 40 %), à calibrer."))
     _help_line("Facteurs aggravants : arbres et pente", "Chaque facteur est fourni en colonne **1 (aggravant) / 0** ; `secheresse_aggravant` vaut 1 si l'un ou l'autre l'est. Ils ne modifient pas la classe d'argile : le croisement avec l'aléa et l'argile viendra avec le calcul du risque. Ce sont des hypothèses de CatMap (aucun poids publié trouvé).\n\n**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H autour du point. "
                "*Règle trouvée* (DGALN, 2004) : l'arbre doit être à au moins **1 H** du bâtiment pour un arbre isolé et **1,5 H pour une haie** (H = hauteur adulte), sauf écran antiracines de 2 m. "
                "Le facteur 1,5 vaut donc pour les haies, pas pour les arbres isolés. *Limites* : H est une valeur unique supposée (aucune carte de hauteur n'est utilisée) ; WorldCover ne "
@@ -5009,7 +5016,8 @@ def _secheresse_section():
     f1, f2, f3, f4 = st.columns(4)
     th = _num_help(f1, "Hauteur d'arbre adulte H (m)", "Hauteur adulte supposée des arbres voisins (valeur unique). 15 m est un ordre de grandeur de départ, à adapter.",
                    min_value=3.0, max_value=40.0, value=dg.TREE_H_DEFAULT, step=1.0, key="sc_h")
-    tfac = f2.selectbox("Distance de la règle", [1.0, 1.5], key="sc_tf", format_func=lambda v: "1 H (arbre isolé)" if v == 1.0 else "1,5 H (haie)")
+    tfac = f2.selectbox("Distance de la règle", [1.0, 1.5], key="sc_tf", format_func=lambda v: "1 H (arbre isolé)" if v == 1.0 else "1,5 H (haie)",
+                       help="Rayon du disque où l'on cherche des arbres = facteur × H. DGALN (2004) : au moins 1 H du bâtiment pour un arbre isolé, 1,5 H pour une haie. WorldCover ne distingue pas l'un de l'autre.")
     tsh = _num_help(f3, "Part d'arbres minimale (0 à 1)", "Part de pixels « arbres » dans le disque à partir de laquelle on retient « arbre à proximité ».", min_value=0.01, max_value=1.0,
                     value=dg.TREE_MIN_SHARE, step=0.05, key="sc_ts")
     sth = _num_help(f4, "Pente forte à partir de (°)", "Seuil de pente du facteur aggravant. Aucun seuil publié trouvé : 5° est une valeur de départ.", min_value=0.5, max_value=45.0,
