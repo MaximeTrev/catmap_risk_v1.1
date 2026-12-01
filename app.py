@@ -4968,15 +4968,15 @@ def _natcal_block():
             for k_ in ("rga_pts", "sc_natcal_res", "rga_reports"):
                 st.session_state.pop(k_, None)
             st.rerun()
-        up = st.file_uploader("Reprendre depuis un fichier rga_points.json déjà téléchargé", type=["json"], key="sc_natcal_up")
+        up = st.file_uploader("Reprendre depuis un fichier rga_points.json (ou un CSV de points) déjà téléchargé", type=["json", "csv"], key="sc_natcal_up")
         if up is not None and st.session_state.get("sc_natcal_up_name") != up.name + str(up.size):
             try:
-                loaded, _cfg = rga.load_points_bytes(up.getvalue())
+                loaded, _cfg = rga.load_points_bytes(up.getvalue(), up.name)
                 st.session_state["rga_pts"] = loaded
                 st.session_state["sc_natcal_up_name"] = up.name + str(up.size)
                 pts_ = loaded
                 st.success(f"{len(loaded)} points repris du fichier.")
-            except (ValueError, KeyError) as e:
+            except (ValueError, KeyError, UnicodeDecodeError) as e:
                 st.error(f"Fichier illisible : {e}")
         if run_batch:
             ee_p, ee_a = _ee_credentials()
@@ -5006,6 +5006,23 @@ def _natcal_block():
         done_n = 0 if pts_ is None else len(pts_)
         n_dr = 0 if pts_ is None else int(pts_[[c for c in rga.drought_columns() if c in pts_.columns]].notna().any(axis=1).sum()) if any(c in pts_.columns for c in rga.drought_columns()) else 0
         st.caption(f"Échantillon actuel : {done_n} points avec classe BRGM, dont {n_dr} avec la sécheresse calculée (conservé tant que la session reste ouverte ; télécharger le fichier pour l'archiver).")
+        if pts_ is not None and (pts_[["tree", "slope"]].isna().any(axis=1)).any() and st.button("Compléter l'arbre et la pente des points qui n'en ont pas", key="sc_natcal_ts"):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                with st.spinner("Lecture des arbres et de la pente…"):
+                    miss_ = pts_[pts_[["tree", "slope"]].isna().any(axis=1)]
+                    got_ = dg.clay_at_points(ee_p, ee_a, miss_[["lat", "lon"]], "lat", "lon", on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                full = pts_.copy()
+                for c_ in ("tree", "slope"):
+                    full.loc[miss_.index, c_] = got_[c_].to_numpy()
+                st.session_state["rga_pts"] = full
+                pts_ = full
+                st.session_state.pop("rga_reports", None)
+                st.success(f"{len(miss_)} points complétés.")
+            except (dg.TileError, ValueError) as e:
+                st.error(f"Arbre et pente : {e}")
+            bar.empty()
         if pts_ is not None and st.button("Calculer la sécheresse par maille ERA5-Land (points qui n'en ont pas encore)", key="sc_natcal_dr"):
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
