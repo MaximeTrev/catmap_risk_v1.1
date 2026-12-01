@@ -12,7 +12,7 @@ Trois façons d'étudier l'aléa, chacune avec périodes de retour par ajustemen
 3. variation (retrait après gonflement ; mouvement vertical de Corti et al., 2011) : chute maximale de l'indice dans une fenêtre glissante (plus haut valeur avant la valeur
    courante moins la valeur courante), maximum annuel.
 Terrain : argile 0-100 cm (OpenLandMap ou SoilGrids, au choix) en 4 classes (repères de texture USDA à calibrer sur la carte d'exposition du BRGM) ; facteurs
-aggravants, fournis en colonnes 1 / 0 (arbre, pente forte, et « aggravant » = l'un ou l'autre ; ils ne modifient pas la classe d'argile, le croisement viendra avec le calcul du risque) : arbre à proximité (part de pixels WorldCover « arbres » dans un disque de rayon k × H, H hauteur d'arbre
+aggravants, fournis en colonnes 1 / 0 (arbre, pente forte, et « aggravant » = leur somme, 0, 1 ou 2 ; ils ne modifient pas la classe d'argile, le croisement viendra avec le calcul du risque) : arbre à proximité (part de pixels WorldCover « arbres » dans un disque de rayon k × H, H hauteur d'arbre
 adulte supposée ; DGALN, 2004 : 1 H pour un arbre isolé, 1,5 H pour une haie) et pente (Copernicus GLO-30, 30 m) au-dessus d'un seuil.
 
 NON testé en réel (réseau bloqué). Limites : mailles de 11 km pour l'aléa, 250 m pour l'argile, 30 m pour la pente : pas d'échelle du bâtiment ; l'argile n'est pas la minéralogie
@@ -391,7 +391,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         sf = None if sl is None else sl >= slope_thr
         fill = {COLS["clay_ol"]: ol, COLS["clay_sg"]: sg_, COLS["clay"]: c, COLS["clay_cls"]: cc, COLS["tree"]: tr, COLS["tree_f"]: None if tf is None else int(tf), COLS["slope"]: sl,
                 COLS["slope_f"]: None if sf is None else int(sf),
-                COLS["aggr"]: None if tf is None and sf is None else int(bool(tf) or bool(sf)), COLS["years"]: ref[1] - ref[0] + 1}
+                COLS["aggr"]: None if tf is None and sf is None else int(bool(tf)) + int(bool(sf)), COLS["years"]: ref[1] - ref[0] + 1}
         for (ind, idx), r in res.items():
             for T, v in r.items():
                 fill[col(ind, idx, T)] = v
