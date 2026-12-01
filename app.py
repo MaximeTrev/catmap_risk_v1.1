@@ -45,7 +45,7 @@ from catmap import georisques as gr
 from catmap import floodhazard as fhz
 import numpy as np
 from catmap import damage as dmg, wind, seismic as sm, hail as hl
-from catmap.references import refs_md
+from catmap.references import refs_md, refs_themes
 from catmap import coastalhazard as coast
 from catmap import copernicus as cop
 from catmap import runoff as rs
@@ -1223,11 +1223,11 @@ def _help_line(label_html: str, text: str, *, icon_first: bool = False, left: bo
     st.markdown(f'<div style="display:flex;align-items:center;gap:.45rem;flex-wrap:nowrap">{inner}</div>', unsafe_allow_html=True)
 
 
-def _num_help(container, label: str, help_text: str, **kw):
+def _num_help(container, label: str, help_text: str, left: bool = False, **kw):
     """``number_input`` dont l'infobulle s'affiche au survol (pastille « ? » en CSS pur, comme ailleurs dans l'app) :
-    l'infobulle native de Streamlit ne réagit pas sur ces champs."""
+    l'infobulle native de Streamlit ne réagit pas sur ces champs. ``left`` : l'infobulle s'ouvre vers la gauche (champ en bord droit)."""
     with container if container is not st else _NullCtx():
-        _help_line(html.escape(label), help_text, label_style="font-size:.875rem")
+        _help_line(html.escape(label), help_text, left=left, label_style="font-size:.875rem")
         return container.number_input(label, label_visibility="collapsed", **kw)
 
 
@@ -3561,6 +3561,12 @@ def _select_help(label: str, help_text: str, options, left: bool = False, **kw):
     return st.selectbox(label, options, label_visibility="collapsed", **kw)
 
 
+def _ms_help(label: str, help_text: str, options, left: bool = False, **kw):
+    """``multiselect`` précédée d'une ligne de titre avec infobulle « ? » au survol."""
+    _help_line(html.escape(label), help_text, wide=True, left=left, label_style="font-size:.875rem")
+    return st.multiselect(label, options, label_visibility="collapsed", **kw)
+
+
 def _rain_prep_section():
     """Phase 2 du ruissellement, étape 1 : maxima annuels de pluie ERA5-Land exportés dans les assets Earth Engine (une seule fois)."""
     with st.expander("Pluie ERA5-Land : préparation des données (une seule fois, avant les périodes de retour)"):
@@ -4945,89 +4951,87 @@ def _secheresse_section():
     df, lat_c, lon_c, name = _points_input("sc_")
     if df is None:
         return
-    _help_line("Indice d'humidité du sol : SWI relatif ou SSWI", "**Données** : humidité du sol mensuelle ERA5-Land (Muñoz-Sabater et al., 2021), mondiale, maille de 0,1° "
-               "(≈ 11 km), 1950 à aujourd'hui, 4 couches (0–7, 7–28, 28–100, 100–289 cm), moyennées par épaisseur sur les couches choisies. Barthelemy et al. (2024) trouvent la "
-               "meilleure corrélation avec les sinistres sur la couche profonde (0,8–1,0 m) : par défaut 28–289 cm.\n\n"
-               "**SWI relatif** : (θ − θmin) / (θmax − θmin) par maille sur la période de référence, puis moyenne sur k mois. *Avantage* : lisible (0 sec, 1 humide). *Inconvénient* : "
-               "ce n'est **pas** le SWI officiel de Météo-France, qui normalise par la capacité au champ et le point de flétrissement du modèle ISBA (absents d'ERA5-Land) et n'existe que "
-               "sur la France ; les valeurs ne sont pas comparables d'une maille à l'autre.\n\n"
-               "**SSWI** (Vidal et al., 2010) : moyenne sur k mois puis standardisation par mois calendaire (rang de Weibull sur la période de référence, quantile normal). *Avantage* : "
-               "comparable entre climats (−1 = sécheresse modérée, −2 = extrême, classes de McKee) ; c'est l'indice standardisé retenu par Charpentier et al. (2021) sur ERA5-Land. "
-               "*Inconvénients* : Vidal et al. utilisent un estimateur de densité à noyau, CatMap les rangs ; la standardisation efface le niveau absolu d'humidité (un sol toujours sec "
-               "n'a pas de sécheresse).\n\n**Pourquoi pas le SWI de Météo-France ?** Il est limité à la France ; mélanger des sources nationales créerait des biais. Il sert de "
-               "référence pour la validation en France.\n\n**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
-               + refs_md("sswi", "era5land", "barthelemy", "charpentier", "gee"), wide=True, label_style="font-size:.875rem")
-    _help_line("Trois façons d'étudier l'aléa", "Chacune donne des niveaux pour les périodes de retour choisies, par loi GEV (moments L) ajustée sur la période de référence (≥ 30 ans ; "
-               "50 ans par défaut comme CatNat).\n\n"
-               "**1. Niveau (façon CatNat)** : minimum annuel de l'indice moyenné sur k mois (3 par défaut). Météo-France reconnaît l'état de catastrophe naturelle sur un SWI moyen sur 3 mois "
-               "classé sur 50 ans (période de retour d'au moins 25 ans ; critère modifié en 2024). *Limite* : ne dit rien de la variation du sol.\n\n"
-               "**2. Intensité cumulée (façon CCR)** : somme annuelle des écarts de l'indice sous un seuil de percentile (1 à 50). C'est la « magnitude » de Barthelemy et al. (2024), l'indice "
-               "le plus robuste face aux sinistres en France (τ de Kendall 0,42 en calibration, 0,23 en validation). *Limite* : cumule la durée et la profondeur.\n\n"
-               "**3. Variation** : chute maximale de l'indice sur une fenêtre glissante (valeur la plus haute avant le mois courant, moins la valeur du mois) ; maximum annuel. Elle cible le "
-               "retrait après gonflement : un sol saturé qui s'assèche vite compte plus qu'un sol déjà sec. Corti et al. (2011) utilisent un indicateur de mouvement vertical du sol. "
-               "*Limite* : la littérature ne montre pas qu'elle prédise mieux les sinistres que les deux autres ; à confronter aux données.\n\n"
-               + refs_md("catnat_sech", "barthelemy", "corti", "gev", "sswi"), wide=True, label_style="font-size:.875rem")
+    _help_line("Indice d'humidité du sol : SWI relatif ou SSWI",
+               "**Données** : humidité du sol mensuelle ERA5-Land (mondiale, ≈ 11 km, 1951-2025), moyennée sur les couches choisies.\n\n"
+               "**SWI relatif** : (θ − θmin) / (θmax − θmin) par maille. Lisible (0 sec, 1 humide), mais différent du SWI officiel de Météo-France (limité à la France, "
+               "normalisé par la capacité au champ et le point de flétrissement d'ISBA) ; non comparable entre mailles.\n\n"
+               "**SSWI** : standardisé par mois calendaire (rangs de Weibull, quantile normal) : −1 modéré, −2 extrême. Comparable entre climats ; Vidal et al. utilisent "
+               "une estimation à noyau, CatMap les rangs. Efface le niveau absolu d'humidité.\n\n"
+               "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_themes(("Données", ["era5land"]), ("SWI et SSWI", ["sswi"]), ("Usage pour la sécheresse géotechnique", ["sech_usage"])),
+               wide=True, label_style="font-size:.875rem")
+    _help_line("Trois façons d'étudier l'aléa",
+               "Chacune donne des niveaux par période de retour (GEV par moments L sur toute la série, 1951-2025).\n\n"
+               "**1. Niveau** (façon CatNat) : minimum annuel de l'indice moyenné sur k mois.\n\n"
+               "**2. Intensité cumulée** (façon CCR) : somme annuelle des écarts de l'indice sous un seuil de percentile.\n\n"
+               "**3. Variation** : chute maximale de l'indice sur une fenêtre glissante (retrait après gonflement). Non démontrée meilleure que les deux autres pour "
+               "prédire les sinistres.\n\n"
+               + refs_themes(("Niveau", ["catnat"]), ("Intensité cumulée", ["sech_usage"]), ("Variation", ["corti"]), ("Périodes de retour", ["gev"])),
+               wide=True, label_style="font-size:.875rem")
     c1, c2 = st.columns(2)
-    idxs = c1.multiselect("Indice", list(dg.INDEXES), default=["sswi"], key="sc_idx", format_func=lambda k: dg.INDEXES[k],
-                         help="SWI relatif : (θ − θmin) / (θmax − θmin) par maille, lisible mais non comparable entre mailles. SSWI : standardisé par mois calendaire (−1 modéré, −2 extrême), comparable entre climats. Le choix des deux produit les deux jeux de colonnes (suffixes swi et sswi).")
-    inds = c2.multiselect("Façons d'étudier l'aléa", list(dg.INDICATORS), default=["niveau", "intensite", "variation"], key="sc_ind", format_func=lambda k: dg.INDICATORS[k],
-                         help="Niveau : minimum annuel de l'indice (façon CatNat). Intensité : somme annuelle des écarts sous un seuil de percentile (façon CCR). Variation : chute maximale de l'indice sur une fenêtre glissante (retrait après gonflement). Chaque choix ajoute ses colonnes par période de retour.")
-    c3, c4, c5 = st.columns(3)
-    depth = c3.selectbox("Couches de sol", list(dg.DEPTHS), key="sc_depth", format_func=lambda k: dg.DEPTH_LABEL[k],
-                          help="Couches ERA5-Land moyennées (pondérées par l'épaisseur) : 0–7, 7–28, 28–100, 100–289 cm. Les sinistres sont mieux corrélés à la couche profonde (Barthelemy et al., 2024 : 0,8–1,0 m ; CCR : 1,5–2 m) : 28–289 cm par défaut.")
-    kk = c4.selectbox("Échelle de temps (mois)", [1, 2, 3, 4, 6, 12], index=2, key="sc_k",
-                       help="Moyenne mobile de l'indice sur k mois avant analyse. 3 mois : échelle du critère CatNat de Météo-France. 1 mois : plus réactif ; 6 ou 12 mois : sécheresses longues.")
-    c5a, c5b = c5.columns(2)
-    ref_n = c5a.selectbox("Durée de référence (ans)", list(dg.REF_CHOICES), index=list(dg.REF_CHOICES).index(dg.REF_YEARS), key="sc_refn",
-                          help="Série sur laquelle l'indice est normalisé et la loi GEV ajustée. 50 ans : fenêtre de CatNat et de Vidal et al. (2010) ; 30 ans : minimum de l'ajustement ; "
-                               "75 ans : toute la série ERA5-Land utilisée (1951-2025).")
-    ref_end = c5b.number_input("Fin de la période", dg.START_YEAR + int(ref_n) - 1, dg.END_YEAR, dg.END_YEAR, 1, key="sc_ref",
-                                help="Dernière année de la série de référence (2025 par défaut) ; elle ne peut pas être antérieure à 1951 + durée − 1.")
+    with c1:
+        idxs = _ms_help("Indice", "SWI relatif (0 à 1) ou SSWI (standardisé, comparable entre climats). Les deux : deux jeux de colonnes.", list(dg.INDEXES),
+                        default=["sswi"], key="sc_idx", format_func=lambda k: dg.INDEXES[k])
+    with c2:
+        inds = _ms_help("Façons d'étudier l'aléa", "Niveau, intensité cumulée ou variation (voir l'infobulle ci-dessus). Chaque choix ajoute ses colonnes par période de retour.",
+                        list(dg.INDICATORS), left=True, default=["niveau", "intensite", "variation"], key="sc_ind", format_func=lambda k: dg.INDICATORS[k])
+    c3, c4 = st.columns(2)
+    with c3:
+        depth = _select_help("Couches de sol", "Couches ERA5-Land moyennées (0–7, 7–28, 28–100, 100–289 cm). Les sinistres sont mieux liés aux couches profondes : "
+                             "28–289 cm par défaut.", list(dg.DEPTHS), key="sc_depth", format_func=lambda k: dg.DEPTH_LABEL[k])
+    with c4:
+        kk = _select_help("Échelle de temps (mois)", "Moyenne mobile de l'indice sur k mois. 3 mois : échelle du critère CatNat.", [1, 2, 3, 4, 6, 12], left=True, index=2,
+                          key="sc_k")
     c6, c7, c8 = st.columns(3)
-    pct = _num_help(c6, "Percentile du seuil (intensité)", "Seuil de l'intensité cumulée : percentile de l'indice sur la période de référence. Barthelemy et al. (2024) testent 1 à 50 ; "
-                    "les seuils bas ciblent les sécheresses rares.", min_value=1.0, max_value=50.0, value=20.0, step=1.0, key="sc_pct")
-    win = _num_help(c7, "Fenêtre de la variation (mois)", "Durée sur laquelle on cherche la chute maximale de l'indice (12 = un cycle annuel).", min_value=2, max_value=24, value=12, step=1,
-                    key="sc_win")
-    rps = c8.multiselect("Périodes de retour (ans)", list(rf.RETURN_PERIODS), default=[T for T in (2, 10, 50) if T in rf.RETURN_PERIODS], key="sc_rps",
-                        help="Périodes de retour demandées (GEV par moments L sur la durée de référence). Au-delà de la durée de la série, le niveau est extrapolé (plus incertain). La période de 1 an n'existe pas.")
+    pct = _num_help(c6, "Percentile du seuil (intensité)", "Seuil de l'intensité cumulée : percentile de l'indice sur la série. Les seuils bas ciblent les sécheresses rares.",
+                    min_value=1.0, max_value=50.0, value=20.0, step=1.0, key="sc_pct")
+    win = _num_help(c7, "Fenêtre de la variation (mois)", "Durée sur laquelle on cherche la chute maximale de l'indice (12 = un cycle annuel).", min_value=2, max_value=24,
+                    value=12, step=1, key="sc_win")
+    with c8:
+        rps = _ms_help("Périodes de retour (ans)", "Niveaux calculés par GEV sur 75 ans (1951-2025). Au-delà de 75 ans, extrapolation plus incertaine.", list(rf.RETURN_PERIODS),
+                       left=True, default=[T for T in (2, 10, 50) if T in rf.RETURN_PERIODS], key="sc_rps")
     st.markdown("**Terrain : argile et facteurs aggravants**")
-    _help_line("Argile : OpenLandMap ou SoilGrids", "Teneur en argile moyenne 0–100 cm. **OpenLandMap** (250 m, % kg/kg, 6 profondeurs 0 à 200 cm, CC-BY-SA 4.0) et **SoilGrids 2.0** "
-               "(ISRIC ; 250 m, g/kg, CC BY 4.0) sont mondiaux ; les deux sont des cartes **modélisées** (apprentissage automatique sur des profils de sol), pas des mesures.\n\n"
-               "*Avantages* : couverture mondiale, même résolution. SoilGrids fournit des intervalles d'incertitude (non utilisés ici) ; OpenLandMap a une profondeur standard plus simple à "
-               "intégrer. *Inconvénients communs* : la teneur en argile n'est pas la minéralogie (smectite), qui pilote le gonflement ; 250 m n'est pas l'échelle d'une parcelle ; "
-               "les zones à peu de profils sont moins fiables. Les bandes SoilGrids ne sont pas documentées sur la page Earth Engine : CatMap les lit par leur nom (intervalles « a-bcm ») "
-               "et le diagnostic les affiche.\n\n**Classes** : 4 classes d'argile (repères de texture USDA : 20, 27 et 40 %), à **calibrer** sur la carte d'exposition du BRGM en France "
-               "(bouton ci-dessous) puis à appliquer partout : la calibration française sert à mesurer la pertinence des deux jeux et à fixer des seuils, sans créer de produit national.\n\n"
-               + refs_md("openlandmap", "soilgrids", "usda_texture"), wide=True, label_style="font-size:.875rem")
+    _help_line("Argile : OpenLandMap ou SoilGrids",
+               "**OpenLandMap** et **SoilGrids 2.0** : cartes mondiales modélisées à 250 m (pas des mesures), teneur en argile moyenne 0–100 cm. Les deux teneurs sont toujours "
+               "en sortie ; la source choisie fixe la classe d'argile.\n\n"
+               "*Avantage* : couverture mondiale ; SoilGrids fournit une incertitude (non utilisée).\n\n"
+               "*Limites* : l'argile n'est pas la minéralogie (smectite) qui pilote le gonflement ; 250 m n'est pas l'échelle d'une parcelle ; bandes SoilGrids non documentées "
+               "(lues par leur nom, voir le diagnostic).\n\n"
+               "**Classes** : seuils 20, 27 et 40 % (repères de texture USDA), à calibrer sur la carte du BRGM (bouton plus bas).\n\n"
+               + refs_themes(("OpenLandMap", ["openlandmap"]), ("SoilGrids", ["soilgrids"]), ("Classes de texture", ["usda"])), wide=True, label_style="font-size:.875rem")
     d1, d2 = st.columns(2)
-    clay_src = d1.selectbox("Source d'argile", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k],
-                         help="Teneur en argile moyenne 0–100 cm. OpenLandMap ou SoilGrids 2.0 (deux cartes modélisées à 250 m, mondiales) ou leur moyenne. Les deux jeux sont colonnes de sortie quoi qu'il arrive, la source choisie fixe la classe d'argile.")
+    with d1:
+        clay_src = _select_help("Source d'argile", "OpenLandMap, SoilGrids ou moyenne des deux.", list(dg.CLAY_SOURCES), key="sc_clay", format_func=lambda k: dg.CLAY_SOURCES[k])
     t1, t2, t3 = d2.columns(3)
-    thr = (t1.number_input("Seuil classe 1 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[0], 1.0, key="sc_t1", help="Argile ≥ ce seuil : classe 1 (faible). Repère de texture USDA (sablo-argileux ≥ 20 %), à calibrer sur la carte BRGM."), t2.number_input("Seuil classe 2 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[1], 1.0,
-           key="sc_t2", help="Argile ≥ ce seuil : classe 2 (moyenne). Repère USDA (argilo-limoneux ≥ 27 %), à calibrer."), t3.number_input("Seuil classe 3 (%)", 1.0, 99.0, dg.CLAY_THRESHOLDS[2], 1.0, key="sc_t3", help="Argile ≥ ce seuil : classe 3 (forte). Repère USDA (argileux ≥ 40 %), à calibrer."))
-    _help_line("Facteurs aggravants : arbres et pente", "Chaque facteur est fourni en colonne **1 (aggravant) / 0** ; `secheresse_aggravant` vaut 1 si l'un ou l'autre l'est. Ils ne modifient pas la classe d'argile : le croisement avec l'aléa et l'argile viendra avec le calcul du risque. Ce sont des hypothèses de CatMap (aucun poids publié trouvé).\n\n**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H autour du point. "
-               "*Règle trouvée* (DGALN, 2004) : l'arbre doit être à au moins **1 H** du bâtiment pour un arbre isolé et **1,5 H pour une haie** (H = hauteur adulte), sauf écran antiracines de 2 m. "
-               "Le facteur 1,5 vaut donc pour les haies, pas pour les arbres isolés. *Limites* : H est une valeur unique supposée (aucune carte de hauteur n'est utilisée) ; WorldCover ne "
-               "distingue ni arbre isolé ni haie ; les arbres sont des surfaces de 10 m, pas des individus ; Barthelemy et al. (2024) évoquent l'effet des racines sans le quantifier.\n\n"
-               "**Pente** : Copernicus GLO-30 (30 m, modèle de surface : contient bâti et canopée). Une pente marquée est citée comme facteur local (fondations plus profondes côté aval, DGALN 2004 ; "
-               "Barthelemy et al. 2024, section 4.4.6) mais **aucun seuil chiffré** n'a été trouvé : 5° est une valeur de départ à valider. *Limites* : 30 m ne résout pas l'échelle du "
-               "bâtiment ; la pente locale d'un modèle de surface est bruitée.\n\n" + refs_md("dgaln", "worldcover", "glo30", "barthelemy", "charpentier"), wide=True,
-               label_style="font-size:.875rem")
+    thr = (_num_help(t1, "Seuil classe 1 (%)", "Argile ≥ ce seuil : classe 1 (faible). Repère USDA : 20 %.", min_value=1.0, max_value=99.0, value=dg.CLAY_THRESHOLDS[0], step=1.0,
+                     key="sc_t1"),
+           _num_help(t2, "Seuil classe 2 (%)", "Argile ≥ ce seuil : classe 2 (moyenne). Repère USDA : 27 %.", left=True, min_value=1.0, max_value=99.0,
+                     value=dg.CLAY_THRESHOLDS[1], step=1.0, key="sc_t2"),
+           _num_help(t3, "Seuil classe 3 (%)", "Argile ≥ ce seuil : classe 3 (forte). Repère USDA : 40 %.", left=True, min_value=1.0, max_value=99.0,
+                     value=dg.CLAY_THRESHOLDS[2], step=1.0, key="sc_t3"))
+    _help_line("Facteurs aggravants : arbres et pente",
+               "Colonnes **1 (aggravant) / 0** ; `secheresse_aggravant` = arbre + pente forte (0, 1 ou 2). Elles ne modifient pas la classe d'argile : le croisement viendra "
+               "avec le calcul du risque. Hypothèses de CatMap (aucun poids publié trouvé).\n\n"
+               "**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H. DGALN (2004) : au moins 1 H du bâtiment pour un arbre "
+               "isolé, 1,5 H pour une haie. Limites : H unique supposé ; arbre isolé et haie indiscernables.\n\n"
+               "**Pente** : Copernicus GLO-30 (30 m, modèle de surface). Aucun seuil chiffré trouvé : 5° est une valeur de départ. Limite : 30 m ne résout pas l'échelle "
+               "du bâtiment.\n\n"
+               + refs_themes(("Arbres", ["dgaln", "worldcover"]), ("Pente", ["dgaln", "glo30"])), wide=True, label_style="font-size:.875rem")
     f1, f2, f3, f4 = st.columns(4)
-    th = _num_help(f1, "Hauteur d'arbre adulte H (m)", "Hauteur adulte supposée des arbres voisins (valeur unique). 15 m est un ordre de grandeur de départ, à adapter.",
-                   min_value=3.0, max_value=40.0, value=dg.TREE_H_DEFAULT, step=1.0, key="sc_h")
-    tfac = f2.selectbox("Distance de la règle", [1.0, 1.5], key="sc_tf", format_func=lambda v: "1 H (arbre isolé)" if v == 1.0 else "1,5 H (haie)",
-                       help="Rayon du disque où l'on cherche des arbres = facteur × H. DGALN (2004) : au moins 1 H du bâtiment pour un arbre isolé, 1,5 H pour une haie. WorldCover ne distingue pas l'un de l'autre.")
-    tsh = _num_help(f3, "Part d'arbres minimale (0 à 1)", "Part de pixels « arbres » dans le disque à partir de laquelle on retient « arbre à proximité ».", min_value=0.01, max_value=1.0,
-                    value=dg.TREE_MIN_SHARE, step=0.05, key="sc_ts")
-    sth = _num_help(f4, "Pente forte à partir de (°)", "Seuil de pente du facteur aggravant. Aucun seuil publié trouvé : 5° est une valeur de départ.", min_value=0.5, max_value=45.0,
-                    value=dg.SLOPE_DEG_DEFAULT, step=0.5, key="sc_st")
-    if st.button("Estimer l'aléa sécheresse et la susceptibilité", key="sc_go", disabled=not idxs or not inds or not rps):
+    th = f1.number_input("Hauteur d'arbre adulte (m)", min_value=3.0, max_value=40.0, value=dg.TREE_H_DEFAULT, step=1.0, key="sc_h")
+    with f2:
+        tfac = _select_help("Distance de la règle", "Rayon du disque = facteur × hauteur d'arbre. DGALN (2004) : 1 H pour un arbre isolé, 1,5 H pour une haie.", [1.0, 1.5],
+                            key="sc_tf", format_func=lambda v: "1 H (arbre isolé)" if v == 1.0 else "1,5 H (haie)")
+    tsh = _num_help(f3, "Part d'arbres minimale (0 à 1)", "Part de pixels « arbres » dans le disque à partir de laquelle on retient « arbre à proximité ».", left=True,
+                    min_value=0.01, max_value=1.0, value=dg.TREE_MIN_SHARE, step=0.05, key="sc_ts")
+    sth = _num_help(f4, "Pente forte à partir de (°)", "Seuil de pente du facteur aggravant. Aucun seuil publié trouvé : 5° est une valeur de départ.", left=True, min_value=0.5,
+                    max_value=45.0, value=dg.SLOPE_DEG_DEFAULT, step=0.5, key="sc_st")
+    if st.button("Estimer l'aléa sécheresse et les caractéristiques du terrain", key="sc_go", disabled=not idxs or not inds or not rps):
         ee_p, ee_a = _ee_credentials()
         bar = st.progress(0.0)
         try:
             with st.spinner("Lecture des séries d'humidité du sol et des couches argile, arbres, pente…"):
-                res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), int(ref_end), int(ref_n), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
+                res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
                                           float(th), float(tfac), float(tsh), float(sth), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
             st.session_state["sc_result"] = (name, res_, summ_, lat_c, lon_c)
         except (dg.TileError, ValueError) as e:
