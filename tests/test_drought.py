@@ -175,6 +175,15 @@ class TestNationalCalibration(unittest.TestCase):
         self.assertIn("LSIB", origin)
         self.assertEqual(list(d.columns), ["lat", "lon"])
 
+    def test_brgm_codes_and_summary(self):
+        self.assertEqual(dr.brgm_class("2"), 2)
+        self.assertEqual(dr.brgm_class("Exposition moyenne"), 2)
+        self.assertIsNone(dr.brgm_class("Zone inconnue"))
+        enr = pd.DataFrame({"gr_argiles": ["Exposition forte", None], "gr_statut": ["ok", "échec"]})
+        rows = dr.georisques_summary(enr, {"interroges": 2, "erreurs": {"argiles: HTTP 429": 1}, "chemins": {}})
+        self.assertTrue(any("429" in r["valeur"] for r in rows))
+        self.assertTrue(any("classe 3" in r["valeur"] for r in rows))
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
