@@ -432,7 +432,7 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
             add("bandes SoilGrids", True, ", ".join(map(str, ee.Image(SG_ASSET).bandNames().getInfo())))
         except Exception as e:                                  # noqa: BLE001
             add("bandes SoilGrids", False, f"{type(e).__name__}: {str(e)[:120]}")
-        places = {"Beauce (peu argileux)": (48.2, 1.8), "Sud de Toulouse (argileux)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
+        places = {"Beauce": (48.2, 1.8), "Sud de Toulouse (point en zone boisée)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
         pts = [(i, lo, la) for i, (la, lo) in enumerate(places.values())]
         st_ = _fetch_static(ee, pts, layers, ok, 15.0)
         for i, nm in enumerate(places):
