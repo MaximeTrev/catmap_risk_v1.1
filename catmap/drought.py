@@ -11,8 +11,8 @@ Trois façons d'étudier l'aléa, chacune avec périodes de retour par ajustemen
 2. intensité cumulée (« magnitude » de la CCR ; Barthelemy et al., 2024) : somme annuelle des écarts de l'indice sous un seuil de percentile ;
 3. variation (retrait après gonflement ; mouvement vertical de Corti et al., 2011) : chute maximale de l'indice dans une fenêtre glissante (plus haut valeur avant la valeur
    courante moins la valeur courante), maximum annuel.
-Susceptibilité du terrain : argile 0-100 cm (OpenLandMap ou SoilGrids, au choix) en 4 classes (repères de texture USDA à calibrer sur la carte d'exposition du BRGM) ; facteurs
-aggravants (+1 chacun, seulement si l'argile est déjà présente) : arbre à proximité (part de pixels WorldCover « arbres » dans un disque de rayon k × H, H hauteur d'arbre
+Terrain : argile 0-100 cm (OpenLandMap ou SoilGrids, au choix) en 4 classes (repères de texture USDA à calibrer sur la carte d'exposition du BRGM) ; facteurs
+aggravants, fournis en colonnes 1 / 0 (arbre, pente forte, et « aggravant » = l'un ou l'autre ; ils ne modifient pas la classe d'argile, le croisement viendra avec le calcul du risque) : arbre à proximité (part de pixels WorldCover « arbres » dans un disque de rayon k × H, H hauteur d'arbre
 adulte supposée ; DGALN, 2004 : 1 H pour un arbre isolé, 1,5 H pour une haie) et pente (Copernicus GLO-30, 30 m) au-dessus d'un seuil.
 
 NON testé en réel (réseau bloqué). Limites : mailles de 11 km pour l'aléa, 250 m pour l'argile, 30 m pour la pente : pas d'échelle du bâtiment ; l'argile n'est pas la minéralogie
@@ -52,6 +52,7 @@ CLAY_THRESHOLDS = (20.0, 27.0, 40.0)         # % : repères de texture USDA (sab
 BRGM_LABELS = {0: "nulle", 1: "faible", 2: "moyenne", 3: "forte"}
 START_YEAR, END_YEAR = 1951, 2025
 REF_YEARS = 50
+REF_CHOICES = (30, 50, 75)
 TREE_CLASS = 10
 TREE_H_DEFAULT = 15.0
 TREE_MIN_SHARE = 0.10
@@ -65,7 +66,7 @@ def col(ind: str, idx: str, T: int) -> str:
 
 COLS = {"clay_ol": "secheresse_argile_ol_pct", "clay_sg": "secheresse_argile_sg_pct", "clay": "secheresse_argile_pct", "clay_cls": "secheresse_argile_classe",
         "tree": "secheresse_arbre_part", "tree_f": "secheresse_arbre", "slope": "secheresse_pente_deg", "slope_f": "secheresse_pente_forte",
-        "susc": "secheresse_susceptibilite", "susc_cls": "secheresse_susceptibilite_classe", "years": "secheresse_nb_annees"}
+        "aggr": "secheresse_aggravant", "years": "secheresse_nb_annees"}
 
 
 # ───────────────────────────── indices (fonctions pures) ─────────────────────────────
@@ -182,17 +183,6 @@ def sg_weights(names: list, top: float = 0.0, bottom: float = 100.0) -> dict:
                 w[n] = b - a
     s = sum(w.values())
     return {n: v / s for n, v in w.items()} if s else {}
-
-
-def susceptibility(cls: Optional[int], tree: Optional[bool], slope: Optional[bool]) -> Optional[int]:
-    """Score = classe d'argile (0 à 3) + 1 si arbre proche + 1 si pente forte, les aggravants ne comptant que si l'argile est déjà présente (classe ≥ 1)."""
-    if cls is None:
-        return None
-    return cls + (int(bool(tree)) + int(bool(slope)) if cls >= 1 else 0)
-
-
-def susc_class(score: Optional[int]) -> Optional[str]:
-    return None if score is None else BRGM_LABELS[min(3, score)]
 
 
 def brgm_class(text) -> Optional[int]:
@@ -313,7 +303,7 @@ def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float) -> dict:
 
 
 def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[str], ee_account, indexes: list, inds: list, periods: Optional[list] = None,
-             depth: str = "deep", k: int = 3, ref_end: int = END_YEAR, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
+             depth: str = "deep", k: int = 3, ref_end: int = END_YEAR, ref_years: int = REF_YEARS, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
              clay_thr: tuple = CLAY_THRESHOLDS, tree_h: float = TREE_H_DEFAULT, tree_factor: float = 1.0, tree_share: float = TREE_MIN_SHARE,
              slope_thr: float = SLOPE_DEG_DEFAULT, on_progress: Optional[Callable[[int, int], None]] = None, chunk: int = CHUNK,
              workers: int = WORKERS) -> tuple[pd.DataFrame, dict]:
@@ -322,8 +312,8 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         raise ValueError("paramètre inconnu (profondeur, source d'argile, indice ou indicateur).")
     if any(i not in INDEXES for i in indexes) or any(i not in INDICATORS for i in inds):
         raise ValueError("indice ou indicateur inconnu.")
-    ref = (ref_end - REF_YEARS + 1, ref_end)
-    if ref[0] < START_YEAR or ref_end > END_YEAR or k not in (1, 2, 3, 4, 6, 12) or not 1 <= pct <= 50 or not 2 <= window <= 24:
+    ref = (ref_end - ref_years + 1, ref_end)
+    if ref_years not in REF_CHOICES or ref[0] < START_YEAR or ref_end > END_YEAR or k not in (1, 2, 3, 4, 6, 12) or not 1 <= pct <= 50 or not 2 <= window <= 24:
         raise ValueError("période de référence, échelle (mois), percentile (1 à 50) ou fenêtre (2 à 24 mois) invalide.")
     out = df.copy().reset_index(drop=True)
     lat = pd.to_numeric(out[lat_col], errors="coerce").to_numpy(float)
@@ -399,9 +389,9 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         tr, sl = rs._num(s_.get("tree")), rs._num(s_.get("slope"))
         tf = None if tr is None else tr >= tree_share
         sf = None if sl is None else sl >= slope_thr
-        sc = susceptibility(cc, tf, sf)
-        fill = {COLS["clay_ol"]: ol, COLS["clay_sg"]: sg_, COLS["clay"]: c, COLS["clay_cls"]: cc, COLS["tree"]: tr, COLS["tree_f"]: tf, COLS["slope"]: sl,
-                COLS["slope_f"]: sf, COLS["susc"]: sc, COLS["susc_cls"]: susc_class(sc), COLS["years"]: ref[1] - ref[0] + 1}
+        fill = {COLS["clay_ol"]: ol, COLS["clay_sg"]: sg_, COLS["clay"]: c, COLS["clay_cls"]: cc, COLS["tree"]: tr, COLS["tree_f"]: None if tf is None else int(tf), COLS["slope"]: sl,
+                COLS["slope_f"]: None if sf is None else int(sf),
+                COLS["aggr"]: None if tf is None and sf is None else int(bool(tf) or bool(sf)), COLS["years"]: ref[1] - ref[0] + 1}
         for (ind, idx), r in res.items():
             for T, v in r.items():
                 fill[col(ind, idx, T)] = v
