@@ -53,6 +53,7 @@ from catmap import rainfall as rf
 from catmap import depth as dp
 from catmap import stagnation as sg
 from catmap import drought as dg
+from catmap import rga
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -4945,68 +4946,291 @@ def _grele_damage(res):
 
 
 def _natcal_block():
-    """Calibrage national de l'argile sur la carte RGA du BRGM : une seule fois, la table est ensuite enregistrée dans le dépôt (data/clay_calibration.json)."""
-    with st.expander("Calibrage national de l'argile sur la carte du BRGM (à faire une fois)"):
+    """Jeu de points national (argile, arbre, pente, classe BRGM, sécheresse par maille) : à construire une fois, puis à placer dans le dépôt (data/rga_points.json)."""
+    import time
+    with st.expander("Jeu de points national pour le calibrage (à faire une fois)"):
         _help_line("Principe et limites",
-                   "On tire des points au hasard en France métropolitaine, on lit l'argile (OpenLandMap et SoilGrids) et l'exposition RGA du BRGM (API Géorisques, quelques minutes), "
-                   "puis on cherche pour chaque jeu les seuils d'argile qui reproduisent les parts de points de chaque classe BRGM (quantiles appariés). La table obtenue "
-                   "(`data/clay_calibration.json`) est ensuite lue par l'application : plus besoin de Géorisques pour calculer.\n\n"
-                   "**Limites** : la carte BRGM décrit la nature des formations géologiques (1/50 000), pas la teneur en argile ; le lien argile → classe est donc approximatif ; "
-                   "les seuils calibrés en France sont appliqués ailleurs en supposant une relation transposable (la minéralogie varie).\n\n"
-                   "**Mesures** : corrélation de Spearman et AUC (exposition moyenne ou forte contre nulle ou faible) pour chaque jeu.",
+                   "On tire des points au hasard en France métropolitaine ; pour chacun on lit l'argile (OpenLandMap et SoilGrids), la part d'arbres (disque de 15 m), la pente "
+                   "et l'exposition RGA du BRGM (carte 2026 de Géorisques). La sécheresse (2 indices × 3 façons × périodes de retour, réglages par défaut) est calculée une seule "
+                   "fois par maille ERA5-Land (≈ 11 km) puis recopiée sur les points de la maille.\n\n"
+                   "Le fichier `rga_points.json` obtenu contient ces données **brutes** : l'ajustement du risque RGA les relit et s'adapte aux choix de l'utilisateur, sans refaire "
+                   "Géorisques ni Earth Engine. `clay_calibration.json` (seuils d'argile par classe) est déduit des mêmes points.\n\n"
+                   "**Limites** : la carte BRGM décrit la nature des formations géologiques (1/50 000), pas la teneur en argile ; les points en double (mêmes coordonnées à 4 décimales) "
+                   "sont supprimés ; le calibrage est français, appliqué ailleurs en supposant une relation transposable.",
                    wide=True, label_style="font-size:.875rem")
-        pts_ = st.session_state.get("sc_natcal_pts")
-        done_n = 0 if pts_ is None else len(pts_)
-        n_v = int(_num_help(st, "Points par lot", "Nombre de points tirés au hasard en France par lot. Chaque lot s'ajoute aux précédents (le calibrage est recalculé sur "
-                            "l'ensemble). Compter environ 4 minutes par millier de points, surtout pour Géorisques (270 requêtes par minute au plus) : "
-                            "30 000 points ≈ 2 heures en plusieurs lots. Au-delà de quelques milliers, la précision des seuils s'améliore peu.",
-                            min_value=20, max_value=5000, value=1000, step=20, key="sc_nn"))
+        pts_ = st.session_state.get("rga_pts")
+        n_v = int(_num_help(st, "Points par lot", "Nombre de points tirés au hasard en France par lot (tirage différent à chaque lot). Chaque lot s'ajoute aux précédents, "
+                            "les doublons sont supprimés. Compter environ 4 minutes par millier de points (Géorisques : 270 requêtes par minute au plus) : 30 000 points ≈ 2 heures "
+                            "en plusieurs lots.", min_value=20, max_value=5000, value=1000, step=20, key="sc_nn"))
         c_a, c_b = st.columns(2)
         run_batch = c_a.button(f"Ajouter un lot de {n_v} points", key="sc_natcal")
         if c_b.button("Repartir de zéro", key="sc_natcal_reset"):
-            st.session_state.pop("sc_natcal_pts", None)
-            st.session_state.pop("sc_natcal_res", None)
+            for k_ in ("rga_pts", "sc_natcal_res", "rga_reports"):
+                st.session_state.pop(k_, None)
             st.rerun()
-        st.caption(f"Échantillon actuel : {done_n} points avec classe BRGM (conservé tant que la session reste ouverte ; télécharger le CSV pour l'archiver).")
+        up = st.file_uploader("Reprendre depuis un fichier rga_points.json déjà téléchargé", type=["json"], key="sc_natcal_up")
+        if up is not None and st.session_state.get("sc_natcal_up_name") != up.name + str(up.size):
+            try:
+                loaded, _cfg = rga.load_points_bytes(up.getvalue())
+                st.session_state["rga_pts"] = loaded
+                st.session_state["sc_natcal_up_name"] = up.name + str(up.size)
+                pts_ = loaded
+                st.success(f"{len(loaded)} points repris du fichier.")
+            except (ValueError, KeyError) as e:
+                st.error(f"Fichier illisible : {e}")
         if run_batch:
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
             try:
                 with st.spinner("Tirage des points…"):
-                    samp, origin = dg.france_random(ee_p, ee_a, n_v, seed=1 + int(st.session_state.get("sc_natcal_lots", 0)))
-                with st.spinner("Lecture de l'argile aux points tirés…"):
+                    samp, origin = dg.france_random(ee_p, ee_a, n_v, seed=int(time.time()) % 1_000_000)
+                with st.spinner("Lecture de l'argile, des arbres et de la pente aux points tirés…"):
                     cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.3 * i / max(1, n)))
                 with st.spinner("Interrogation de Géorisques (plusieurs minutes)…"):
                     enr, gsum = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl), on_progress=lambda i, n: bar.progress(0.3 + 0.7 * i / max(1, n)))
                 st.session_state["sc_natcal_gdiag"] = dg.georisques_summary(enr, gsum)
                 enr["classe"] = [np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))]
-                new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "classe"]].dropna()
-                allp = new_ if pts_ is None else pd.concat([pts_, new_], ignore_index=True)
-                st.session_state["sc_natcal_pts"] = allp
-                st.session_state["sc_natcal_lots"] = int(st.session_state.get("sc_natcal_lots", 0)) + 1
+                new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "tree", "slope", "classe"]].dropna(subset=["clay_ol", "clay_sg", "classe"])
+                before = 0 if pts_ is None else len(pts_)
+                allp, dup = rga.dedupe(new_ if pts_ is None else pd.concat([pts_, new_], ignore_index=True))
+                st.session_state["rga_pts"] = allp
+                pts_ = allp
+                st.session_state.pop("rga_reports", None)
                 st.session_state["sc_natcal_res"] = dg.build_calibration(allp["clay_ol"].to_numpy(float), allp["clay_sg"].to_numpy(float), allp["classe"].to_numpy(float),
                                                                          pd.Timestamp.now().strftime("%Y-%m-%d"))
-                st.success(f"Lot ajouté : {len(new_)} points avec classe BRGM sur {len(enr)} tirés (tirage : {origin}).")
+                st.success(f"Lot traité : {len(new_)} points avec classe BRGM sur {len(enr)} tirés (tirage : {origin}) ; {dup} doublon(s) supprimé(s) ; "
+                           f"total {before} → {len(allp)} points.")
             except (dg.TileError, ValueError) as e:
                 st.error(f"Calibrage : {e}")
+            bar.empty()
+        done_n = 0 if pts_ is None else len(pts_)
+        n_dr = 0 if pts_ is None else int(pts_[[c for c in rga.drought_columns() if c in pts_.columns]].notna().any(axis=1).sum()) if any(c in pts_.columns for c in rga.drought_columns()) else 0
+        st.caption(f"Échantillon actuel : {done_n} points avec classe BRGM, dont {n_dr} avec la sécheresse calculée (conservé tant que la session reste ouverte ; télécharger le fichier pour l'archiver).")
+        if pts_ is not None and st.button("Calculer la sécheresse par maille ERA5-Land (points qui n'en ont pas encore)", key="sc_natcal_dr"):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                with st.spinner("Calcul de la sécheresse par maille (plusieurs minutes)…"):
+                    full, dsum = dg.drought_by_cell(pts_, ee_p, ee_a, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                st.session_state["rga_pts"] = full
+                pts_ = full
+                st.session_state.pop("rga_reports", None)
+                st.success(f"{dsum['cellules_calculees']} mailles calculées ({dsum['origine_grille']}) ; {dsum['points_avec_secheresse']} / {dsum['points']} points avec la sécheresse ; "
+                           f"{dsum['echecs']} lot(s) en échec.")
+            except (dg.TileError, ValueError) as e:
+                st.error(f"Sécheresse par maille : {e}")
             bar.empty()
         if st.session_state.get("sc_natcal_gdiag"):
             st.markdown("**Lecture de Géorisques (dernier lot)**")
             _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_natcal_gdiag"]), hide_index=True)
-        cal = st.session_state.get("sc_natcal_res")
-        if not cal:
+        if pts_ is None:
             return
+        st.download_button("Télécharger le jeu de points (rga_points.json)", rga.save_points_bytes(pts_), "rga_points.json", "application/json", key="sc_natcal_pdl")
+        st.caption("Placez ce fichier dans `data/` du dépôt GitHub (data/rga_points.json, plusieurs Mo) puis « Reboot app ». Il est relu à chaque ajustement du risque RGA.")
+        cal = st.session_state.get("sc_natcal_res") or dg.build_calibration(pts_["clay_ol"].to_numpy(float), pts_["clay_sg"].to_numpy(float), pts_["classe"].to_numpy(float),
+                                                                            pd.Timestamp.now().strftime("%Y-%m-%d"))
         labs = {"ol": "OpenLandMap", "sg": "SoilGrids", "mean": "Moyenne des deux"}
         rows = [{"jeu": labs[k], "points": v.get("n"), "Spearman": v.get("spearman"), "AUC": v.get("auc"), "médianes par classe (%)": str(v.get("mediane_par_classe", "")),
                  "seuils retenus (%)": str(v.get("seuils", "")), "remarque": v.get("erreur", v.get("seuils_remplaces", ""))} for k, v in cal["sources"].items()]
         _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
         if cal["n"] < 100:
-            st.warning("Moins de 100 points avec une classe BRGM : table peu fiable (Géorisques n'a pas répondu ou le champ `gr_argiles` n'est pas reconnu).")
-        st.download_button("Télécharger la table (clay_calibration.json)", json.dumps(cal, ensure_ascii=False, indent=1).encode("utf-8"), "clay_calibration.json",
+            st.warning("Moins de 100 points avec une classe BRGM : table peu fiable.")
+        st.download_button("Télécharger les seuils d'argile (clay_calibration.json)", json.dumps(cal, ensure_ascii=False, indent=1).encode("utf-8"), "clay_calibration.json",
                            "application/json", key="sc_natcal_dl")
-        if st.session_state.get("sc_natcal_pts") is not None:
-            st.download_button("Télécharger les points (CSV)", _csv_bytes(st.session_state["sc_natcal_pts"]), "clay_calibration_points.csv", "text/csv", key="sc_natcal_pdl")
-        st.caption("Placez ce fichier dans `data/` du dépôt GitHub (data/clay_calibration.json) puis « Reboot app » : les seuils par défaut en seront issus.")
+        st.caption("Seuils d'argile : `data/clay_calibration.json`, lu au démarrage pour les seuils par défaut.")
+
+
+@st.cache_data(show_spinner=False)
+def _rga_file_points(mtime: float):
+    return rga.load_points()
+
+
+@st.cache_data(show_spinner=False, max_entries=6)
+def _rga_fit_all(pts: pd.DataFrame, src: str, ind: str, idx: str, with_dr: bool, aggr: str, cut_mode: str, slope_thr: float, tree_share: float, periods: tuple):
+    out = {}
+    for T in periods:
+        try:
+            out[T] = rga.fit_report(pts, src, dg.col(ind, idx, T) if with_dr else None, ind, aggr, cut_mode, slope_thr, tree_share)
+        except ValueError as e:
+            out[T] = {"erreur": str(e)}
+    return out
+
+
+def _rga_plots(rep: dict, T) -> None:
+    try:
+        import plotly.graph_objects as go
+    except ImportError:
+        st.caption("plotly absent : graphiques indisponibles.")
+        return
+    cu = rga.fit_curve(rep)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=[o["x"] for o in cu["obs"]], y=[o["y"] for o in cu["obs"]], mode="markers", name="observé (carte BRGM)",
+                             marker=dict(size=[max(6, min(18, o["n"] ** 0.5)) for o in cu["obs"]], color="#444"), hovertemplate="argile %{x:.1f} %<br>part ≥ moyenne %{y:.2f}<extra></extra>"))
+    for lab, ys in cu["curves"].items():
+        fig.add_trace(go.Scatter(x=cu["x"], y=ys, mode="lines", name=lab))
+    fig.update_layout(title="Courbe d'ajustement : part de points en exposition moyenne ou forte selon l'argile", xaxis_title="Argile 0–100 cm (%)",
+                      yaxis_title="Part des points de classe ≥ 2", yaxis_range=[0, 1], height=380, margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.25))
+    st.plotly_chart(fig, use_container_width=True, key=f"rg_fig_curve_{T}")
+    q = rep["cv"] or rep["in"]
+    g1, g2 = st.columns(2)
+    conf = q["confusion"].astype(float)
+    pr = 100 * conf / np.maximum(conf.sum(1, keepdims=True), 1)
+    lab = [dg.BRGM_LABELS[i] for i in range(4)]
+    f2 = go.Figure(go.Heatmap(z=pr, x=lab, y=lab, colorscale="Blues", zmin=0, zmax=100, text=[[f"{v:.0f} %" for v in r] for r in pr], texttemplate="%{text}", showscale=False))
+    f2.update_layout(title="Classe BRGM (lignes) et classe du modèle (colonnes), validation par blocs", xaxis_title="Modèle", yaxis_title="BRGM", yaxis_autorange="reversed", height=330,
+                     margin=dict(l=10, r=10, t=50, b=10))
+    g1.plotly_chart(f2, use_container_width=True, key=f"rg_fig_conf_{T}")
+    f3 = go.Figure()
+    f3.add_trace(go.Bar(x=lab, y=100 * q["parts_brgm"], name="BRGM"))
+    f3.add_trace(go.Bar(x=lab, y=100 * q["parts_modele"], name="modèle"))
+    f3.update_layout(barmode="group", title="Part des points par classe (%)", height=330, margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.25))
+    g2.plotly_chart(f3, use_container_width=True, key=f"rg_fig_parts_{T}")
+    r = np.random.default_rng(0)
+    sel = r.choice(len(rep["y"]), size=min(6000, len(rep["y"])), replace=False)
+    f4 = go.Figure()
+    for c in range(4):
+        v = rep["score"][sel][rep["y"][sel] == c]
+        f4.add_trace(go.Box(y=v, name=dg.BRGM_LABELS[c], boxpoints=False))
+    f4.update_layout(title="Score du modèle selon la classe BRGM (le score doit croître avec la classe)", yaxis_title="Score", height=330, margin=dict(l=10, r=10, t=50, b=10), showlegend=False)
+    st.plotly_chart(f4, use_container_width=True, key=f"rg_fig_box_{T}")
+
+
+def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
+    """Risque RGA : ajustement sur le jeu de points national (relu à chaque fois, aucun modèle n'est enregistré), graphiques, verdict, application aux points de l'utilisateur."""
+    st.markdown("**Risque RGA calibré sur la carte du BRGM**")
+    pts = st.session_state.get("rga_pts")
+    cfg = dict(rga.CFG)
+    if pts is None:
+        f_ = rga.POINTS_FILE
+        pts, cfg = _rga_file_points(f_.stat().st_mtime if f_.exists() else 0.0)
+    _help_line("Méthode du risque RGA",
+               "**Principe** : pour chaque période de retour, un score ordinal (régression logistique ordinale) relie l'argile (%) et la sévérité de la sécheresse (niveau, intensité ou "
+               "variation) à la classe d'exposition de la carte BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte). Les trois seuils de score définissent les 4 classes : le résultat a "
+               "donc **la typologie et le nombre de classes du BRGM, partout dans le monde**. Le modèle est réajusté à chaque fois sur **tout** le jeu de points national "
+               "(`data/rga_points.json`) : 500 points, il s'ajuste sur 500 ; 30 000, sur 30 000.\n\n"
+               "**Seuils** : « proportions des classes BRGM » (le modèle reproduit la part de points de chaque classe) ou seuils de l'ajustement.\n\n"
+               "**Facteurs aggravants** : *ajout* : score = classe + 0,2 si pente forte + 0,3 si arbre à proximité (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0 ; "
+               "ex. classe 3 avec pente et arbre : 3,5. *Dans l'ajustement* : pente et arbre deviennent des variables du modèle, sans ajout. Seuils d'arbre et de pente : ceux "
+               "des champs ci-dessus.\n\n"
+               "**Sans calibrage BRGM** : classe d'argile (repères USDA ou seuils ci-dessus) conservée si le SSWI de niveau atteint la sécheresse modérée (≤ −1), sinon 0. "
+               "Disponible pour le SSWI de niveau seulement.\n\n"
+               "**Validation** : blocs spatiaux de 1° (5 plis), accord mesuré par le kappa pondéré (échelle de Landis et Koch), comparaison avec un modèle « argile seule ».\n\n"
+               "**Limites** : la carte BRGM est une susceptibilité géologique (1/50 000) ; elle dépend surtout de la géologie, l'effet de l'aléa climatique est difficile à isoler en France ; "
+               "transposition hors de France non validée. Données brutes via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).\n\n"
+               + refs_themes(("Régression ordinale", ["ordinal"]), ("Accord entre classes", ["kappa"]), ("Validation spatiale", ["spatialcv"]), ("Sécheresse modérée", ["sswi"]),
+                             ("Arbres et pente", ["dgaln"])), wide=True, label_style="font-size:.875rem")
+    if pts is None or "classe" not in pts.columns:
+        st.caption("Aucun jeu de points : construisez-le avec le bloc « Jeu de points national » ou placez `data/rga_points.json` dans le dépôt.")
+        return
+    have_dr = [c for c in rga.drought_columns() if c in pts.columns and pts[c].notna().any()]
+    st.caption(f"Jeu de points : {len(pts)} points, dont {int(pts[have_dr].notna().any(axis=1).sum()) if have_dr else 0} avec la sécheresse ; réglages de la sécheresse du fichier : "
+               f"couches {cfg.get('depth')}, k = {cfg.get('k')} mois, percentile {cfg.get('pct')}, fenêtre {cfg.get('window')} mois, arbres sur {cfg.get('tree_radius_m')} m.")
+    if (depth, int(kk), float(pct), int(win)) != (cfg.get("depth"), cfg.get("k"), cfg.get("pct"), cfg.get("window")):
+        st.warning("Les réglages de sécheresse choisis plus haut diffèrent de ceux du fichier de points : l'ajustement utilise ceux du fichier ; l'application à vos points utilise vos colonnes, "
+                   "calculées avec vos réglages (écart possible).")
+    mode = _select_help("Modèle", "Calibré : ajusté sur la carte BRGM. Sans calibrage : règle simple argile × sécheresse modérée, sans lien avec le BRGM (voir la méthode).", ["fit", "nofit"],
+                        key="rg_mode", format_func=lambda k: "Calibré sur la carte du BRGM" if k == "fit" else "Sans calibrage BRGM")
+    c1, c2 = st.columns(2)
+    with c1:
+        idx = _select_help("Indice", "SWI relatif ou SSWI. Le SSWI, standardisé, est comparable entre climats : à privilégier hors de France.", list(dg.INDEXES), key="rg_idx",
+                           index=1, format_func=lambda k: dg.INDEXES[k])
+    with c2:
+        ind = _select_help("Façon d'étudier l'aléa", "Niveau, intensité cumulée ou variation (voir plus haut).", list(dg.INDICATORS), left=True, key="rg_ind",
+                           format_func=lambda k: dg.INDICATORS[k])
+    c3, c4 = st.columns(2)
+    with c3:
+        aggr = _select_help("Facteurs aggravants (pente, arbre)", "Aucun ; ajout au niveau (+0,2 pente, +0,3 arbre, fixes) ; ou variables du modèle (voir la méthode).", list(rga.AGG_MODES), key="rg_agg",
+                            format_func=lambda k: rga.AGG_MODES[k])
+    with c4:
+        cut = _select_help("Seuils des classes", "Proportions des classes BRGM : le modèle reproduit la part de chaque classe. Seuils de l'ajustement : ceux de la régression.", list(rga.CUT_MODES),
+                           left=True, key="rg_cut", format_func=lambda k: rga.CUT_MODES[k])
+    with_dr = st.checkbox("Inclure la sécheresse dans le modèle (sinon argile seule)", value=True, key="rg_dr")
+    if mode == "fit":
+        periods = tuple(T for T in rf.RETURN_PERIODS if dg.col(ind, idx, T) in have_dr) if with_dr else (0,)
+        if not periods:
+            st.caption("Aucune valeur de sécheresse pour cet indice et cette façon dans le jeu de points : lancez « Calculer la sécheresse par maille ».")
+        elif st.button("Ajuster le modèle sur le jeu de points", key="rg_go"):
+            with st.spinner("Ajustement et validation par blocs spatiaux…"):
+                reps = _rga_fit_all(pts, clay_src, ind, idx, with_dr, aggr, cut, float(sth), float(tsh), periods)
+            st.session_state["rga_reports"] = {"params": (clay_src, ind, idx, with_dr, aggr, cut, float(sth), float(tsh)), "reports": reps, "n": len(pts)}
+        got_r = st.session_state.get("rga_reports")
+        if got_r:
+            reps = got_r["reports"]
+            ok_t = [T for T, r in reps.items() if "erreur" not in r]
+            for T, r in reps.items():
+                if "erreur" in r:
+                    st.warning(f"RP {T} : {r['erreur']}" if T else r["erreur"])
+            if ok_t:
+                rows = []
+                for T in ok_t:
+                    r = reps[T]
+                    q = r["cv"] or r["in"]
+                    j = r["names"].index("sécheresse (sévérité)") if "sécheresse (sévérité)" in r["names"] else None
+                    rows.append({"période de retour": T or "sans sécheresse", "points": r["n"], "kappa (validation)": round(q["kappa"], 2), "kappa (apprentissage)": round(r["in"]["kappa"], 2),
+                                 "kappa argile seule": None if not r["cv_clay_only"] else round(r["cv_clay_only"]["kappa"], 2), "bonne classe (%)": round(100 * q["exact"]),
+                                 "± 1 classe (%)": round(100 * q["within1"]), "Spearman": round(q["spearman"], 2),
+                                 "poids sécheresse (standardisé)": None if j is None else round(float(r["model"]["beta"][j]), 2), "convergé": r["model"]["converge"]})
+                _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+                try:
+                    import plotly.graph_objects as go
+                    if len(ok_t) > 1:
+                        fq = go.Figure()
+                        fq.add_trace(go.Scatter(x=[str(T) for T in ok_t], y=[(reps[T]["cv"] or reps[T]["in"])["kappa"] for T in ok_t], mode="lines+markers", name="avec sécheresse (validation)"))
+                        fq.add_trace(go.Scatter(x=[str(T) for T in ok_t], y=[(reps[T]["cv_clay_only"] or reps[T]["in"])["kappa"] for T in ok_t], mode="lines", name="argile seule", line=dict(dash="dash")))
+                        fq.update_layout(title="Accord avec la carte BRGM selon la période de retour (kappa pondéré)", xaxis_title="Période de retour (ans)", yaxis_title="kappa pondéré", height=320,
+                                         margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.3))
+                        st.plotly_chart(fq, use_container_width=True, key="rg_fig_q")
+                except ImportError:
+                    pass
+                shown = st.selectbox("Période de retour affichée (courbe, matrice, analyse)", ok_t, key="rg_show", format_func=lambda T: str(T) if T else "sans sécheresse") if len(ok_t) > 1 else ok_t[0]
+                r = reps[shown]
+                st.markdown("**Analyse du calibrage**")
+                st.markdown("\n".join(f"- {v}" for v in r["verdict"]))
+                coefs = [{"variable": n, "poids standardisé": round(float(b), 3), "poids par unité": round(float(b / sd), 4)} for n, b, sd in zip(r["names"], r["model"]["beta"], r["model"]["sd"])]
+                _stretch(st.dataframe, pd.DataFrame(coefs), hide_index=True)
+                st.caption("Seuils de score : " + ", ".join(f"{c:.2f}" for c in r["model"]["cuts"]) + f" ({rga.CUT_MODES[r['model']['cut_mode']].lower()}).")
+                _rga_plots(r, shown)
+    else:
+        st.caption("Sans calibrage : aucun ajustement ni graphique ; la règle est décrite dans l'infobulle « Méthode du risque RGA ».")
+    got = st.session_state.get("sc_result")
+    if not got or got[0] != name:
+        return
+    _, res_, _, _, _ = got
+    if st.button("Appliquer le risque RGA à mes points", key="rg_apply"):
+        out = res_.copy()
+        sl = pd.to_numeric(out.get(dg.COLS["slope"]), errors="coerce").to_numpy(float) if dg.COLS["slope"] in out else np.full(len(out), np.nan)
+        tr = pd.to_numeric(out.get(dg.COLS["tree"]), errors="coerce").to_numpy(float) if dg.COLS["tree"] in out else np.full(len(out), np.nan)
+        done_t, miss = [], []
+        got_r = st.session_state.get("rga_reports")
+        for T in rps:
+            c = dg.col(ind, idx, T)
+            if mode == "nofit":
+                lc = dg.col("niveau", "sswi", T)
+                if lc not in out or dg.COLS["clay_cls"] not in out:
+                    miss.append(f"RP {T} : colonnes SSWI de niveau ou classe d'argile absentes")
+                    continue
+                cls = rga.nofit_class(pd.to_numeric(out[dg.COLS["clay_cls"]], errors="coerce").to_numpy(float), pd.to_numeric(out[lc], errors="coerce").to_numpy(float))
+                out[f"rga_classe_RP{T}"] = cls
+                out[f"rga_score_RP{T}"] = rga.add_bonus(cls, sl >= sth, tr >= tsh) if aggr == "add" else cls
+            else:
+                rep = None if not got_r else got_r["reports"].get(T if with_dr else 0)
+                if rep is None or "erreur" in rep:
+                    miss.append(f"RP {T} : pas d'ajustement (lancez « Ajuster le modèle »)")
+                    continue
+                if with_dr and c not in out:
+                    miss.append(f"RP {T} : colonne {c} absente de vos résultats")
+                    continue
+                out = rga.apply_to_points(out, rep, ind, T, aggr, clay_src, c if with_dr else None, float(sth), float(tsh), dg.COLS["tree"], dg.COLS["slope"], dg.COLS["clay_ol"], dg.COLS["clay_sg"])
+            done_t.append(T)
+        st.session_state["rga_out"] = (name, out, done_t, miss)
+    o = st.session_state.get("rga_out")
+    if o and o[0] == name:
+        for m_ in o[3]:
+            st.warning(m_)
+        cols_ = [c for c in o[1].columns if c.startswith("rga_")]
+        if cols_:
+            _cross_table(o[1], cols_, o[1][dg.STATUS] == "ok", "rg_tbl", "Seulement les points calculés")
+            st.download_button("Télécharger le résultat avec le risque RGA (CSV)", _csv_bytes(o[1]), "catmap_rga.csv", "text/csv", key="rg_dl")
 
 
 def _secheresse_section():
@@ -5111,6 +5335,7 @@ def _secheresse_section():
             st.session_state["sc_diag_rows"] = dg.diagnose(ee_p, ee_a)
     if st.session_state.get("sc_diag_rows"):
         _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_diag_rows"]), hide_index=True)
+    _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth)
     got = st.session_state.get("sc_result")
     if not got or got[0] != name:
         return
