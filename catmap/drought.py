@@ -496,19 +496,19 @@ def france_random(ee_project: Optional[str], ee_account, n: int, seed: int = 1) 
 
 def clay_at_points(ee_project: Optional[str], ee_account, df: pd.DataFrame, lat_col: str, lon_col: str, chunk: int = 100,
                    on_progress: Optional[Callable[[int, int], None]] = None) -> pd.DataFrame:
-    """Teneurs en argile OpenLandMap et SoilGrids (0-100 cm) aux points, sans le calcul d'aléa."""
+    """Teneurs en argile OpenLandMap et SoilGrids (0-100 cm), part d'arbres (disque de 15 m) et pente aux points, sans le calcul d'aléa."""
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
     layers, ok = _static_layers(ee)
     out = df.copy().reset_index(drop=True)
-    out["clay_ol"], out["clay_sg"] = np.nan, np.nan
+    out["clay_ol"], out["clay_sg"], out["tree"], out["slope"] = np.nan, np.nan, np.nan, np.nan
     n = len(out)
     for a in range(0, n, chunk):
         pts = [(i, float(out.at[i, lon_col]), float(out.at[i, lat_col])) for i in range(a, min(n, a + chunk))]
         got = _fetch_static(ee, pts, layers, ok, 15.0)
         for i, _, _ in pts:
             v = got.get(i, {})
-            for k in ("clay_ol", "clay_sg"):
+            for k in ("clay_ol", "clay_sg", "tree", "slope"):
                 x = rs._num(v.get(k))
                 if x is not None:
                     out.at[i, k] = x
@@ -533,6 +533,52 @@ def build_calibration(clay_ol: np.ndarray, clay_sg: np.ndarray, brgm: np.ndarray
             st_["seuils_remplaces"] = "quantiles non strictement croissants : repères USDA conservés"
         out["sources"][key] = {**st_, "seuils": thr}
     return out
+
+
+def era5_cells(ee_project: Optional[str], ee_account, lat, lon) -> tuple[list, str]:
+    """Identifiant de maille ERA5-Land de chaque point (grille lue sur l'image ; repli sur une grille de 0,1° alignée sur 0, signalé). Renvoie (identifiants, origine)."""
+    la, lo = np.asarray(lat, float), np.asarray(lon, float)
+    x0, y0, origin = 0.0, 0.0, "grille 0,1° supposée alignée sur 0 (repli)"
+    try:
+        ch.init_ee(ee_project, ee_account)
+        ee = ch._ee()
+        tr = ee.ImageCollection(ERA5_MONTHLY).first().select(0).projection().getInfo()
+        a, _, c, _, e, f = tr["transform"]
+        if abs(abs(a) - 0.1) < 1e-6 and abs(abs(e) - 0.1) < 1e-6:
+            x0, y0, origin = float(c), float(f), "grille ERA5-Land lue sur l'image"
+    except Exception:                                           # noqa: BLE001
+        pass
+    i = np.floor((lo - x0) / 0.1 + 1e-9).astype(int)
+    j = np.floor((y0 - la) / 0.1 + 1e-9).astype(int)
+    return [f"{a}_{b}" for a, b in zip(i, j)], origin
+
+
+def drought_by_cell(pts: pd.DataFrame, ee_project: Optional[str], ee_account, on_progress: Optional[Callable[[int, int], None]] = None,
+                    cfg: Optional[dict] = None) -> tuple[pd.DataFrame, dict]:
+    """Sécheresse (2 indices × 3 indicateurs × périodes de retour) calculée une seule fois par maille ERA5-Land (≈ 11 km) pour les points qui n'ont pas encore de valeurs,
+    puis recopiée sur tous les points de la maille. ``pts`` : colonnes lat, lon (et cell si déjà connue). Renvoie (table complète, résumé)."""
+    cfg = cfg or {"depth": "deep", "k": 3, "pct": 20.0, "window": 12}
+    out = pts.copy().reset_index(drop=True)
+    origin = "maille déjà connue"
+    if "cell" not in out or out["cell"].isna().any():
+        out["cell"], origin = era5_cells(ee_project, ee_account, out["lat"], out["lon"])
+    cols = [col(ind, idx, T) for ind in INDICATORS for idx in INDEXES for T in rf.RETURN_PERIODS]
+    for c in cols:
+        if c not in out:
+            out[c] = np.nan
+    todo = out[out[cols].isna().all(axis=1)]
+    reps = todo.drop_duplicates("cell")[["cell", "lat", "lon"]].reset_index(drop=True)
+    if len(reps):
+        res, summ = estimate(reps, "lat", "lon", ee_project, ee_account, list(INDEXES), list(INDICATORS), list(rf.RETURN_PERIODS), cfg["depth"], int(cfg["k"]),
+                             float(cfg["pct"]), int(cfg["window"]), on_progress=on_progress)
+        vals = res.set_index("cell")[cols]
+        m = out["cell"].map(lambda c_: c_ in vals.index) & out[cols].isna().all(axis=1)
+        for c in cols:
+            out.loc[m, c] = out.loc[m, "cell"].map(vals[c]).astype(float)
+    else:
+        summ = {"echecs": 0}
+    return out, {"cellules_calculees": int(len(reps)), "origine_grille": origin, "echecs": int(summ.get("echecs", 0)),
+                 "points_avec_secheresse": int(out[cols].notna().any(axis=1).sum()), "points": int(len(out))}
 
 
 def georisques_summary(enr: pd.DataFrame, summary: dict, col: str = "gr_argiles") -> list:
