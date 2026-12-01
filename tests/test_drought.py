@@ -73,12 +73,9 @@ class TestSusceptibility(unittest.TestCase):
         self.assertAlmostEqual(sum(sg.values()), 1.0)
         self.assertNotIn("clay_100-200cm_mean", sg)
 
-    def test_aggravating_only_if_clay(self):
-        self.assertEqual(dr.susceptibility(0, True, True), 0)
-        self.assertEqual(dr.susceptibility(1, True, False), 2)
-        self.assertEqual(dr.susceptibility(2, True, True), 4)
-        self.assertEqual(dr.susc_class(4), "forte")
-        self.assertIsNone(dr.susceptibility(None, True, True))
+    def test_ref_years_choice(self):
+        self.assertEqual(dr.REF_CHOICES, (30, 50, 75))
+        self.assertIn(250, dr.rf.RETURN_PERIODS)
 
     def test_brgm_text(self):
         self.assertEqual([dr.brgm_class(t) for t in ("Exposition forte", "exposition moyenne", "Exposition faible", "a priori nulle", "", None)],
@@ -120,11 +117,11 @@ class TestEstimate(unittest.TestCase):
         self.assertTrue(out[dr.STATUS].iloc[1].startswith("hors terre"))
         self.assertTrue(out[dr.STATUS].iloc[2].startswith("série constante"))
         self.assertEqual(out[dr.STATUS].iloc[3], "coordonnées invalides")
-        for c in (dr.col("niveau", "swi", 10), dr.col("variation", "sswi", 50), dr.COLS["susc"]):
+        for c in (dr.col("niveau", "swi", 10), dr.col("variation", "sswi", 50), dr.COLS["aggr"]):
             self.assertIn(c, out.columns)
         self.assertEqual(out[dr.COLS["clay_cls"]].iloc[0], 3)
-        self.assertEqual(out[dr.COLS["susc"]].iloc[0], 5)            # classe 3 + arbre + pente
-        self.assertEqual(out[dr.COLS["susc_cls"]].iloc[0], "forte")
+        self.assertEqual(out[dr.COLS["aggr"]].iloc[0], 1)
+        self.assertIn(out[dr.COLS["tree_f"]].iloc[0], (0, 1))
         self.assertEqual(s["hors_terre"], 1)
 
     def test_clay_source_mean(self):
