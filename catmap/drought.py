@@ -6,7 +6,7 @@ Aléa : série mensuelle d'humidité du sol ERA5-Land (couches 0-7, 7-28, 28-100
   celui-ci utilise la capacité au champ et le point de flétrissement du modèle ISBA (Vidal et al., 2010), absents d'ERA5-Land, et n'existe que sur la France ;
 * « SSWI » (indice d'humidité du sol standardisé, Vidal et al., 2010) : moyenne mobile sur k mois, puis standardisation par mois calendaire (positions de Weibull sur la
   période de référence, quantile de la loi normale). Vidal et al. utilisent une estimation de densité par noyau ; CatMap utilise les rangs (différence documentée).
-Trois façons d'étudier l'aléa, chacune avec périodes de retour par ajustement GEV par moments L sur la période de référence (≥ 30 ans) :
+Trois façons d'étudier l'aléa, chacune avec périodes de retour par ajustement GEV par moments L sur toute la série disponible (1951-2025, 75 ans) :
 1. niveau (critère CatNat de Météo-France : indice moyen sur 3 mois, classé sur 50 ans) : minimum annuel de l'indice ; niveau de retour = −GEV des valeurs opposées ;
 2. intensité cumulée (« magnitude » de la CCR ; Barthelemy et al., 2024) : somme annuelle des écarts de l'indice sous un seuil de percentile ;
 3. variation (retrait après gonflement ; mouvement vertical de Corti et al., 2011) : chute maximale de l'indice dans une fenêtre glissante (plus haut valeur avant la valeur
@@ -51,8 +51,7 @@ CLAY_SOURCES = {"ol": "OpenLandMap (250 m, % kg/kg)", "sg": "SoilGrids 2.0 (250 
 CLAY_THRESHOLDS = (20.0, 27.0, 40.0)         # % : repères de texture USDA (sablo-argileux ≥ 20, argilo-limoneux ≥ 27, argileux ≥ 40) ; à calibrer
 BRGM_LABELS = {0: "nulle", 1: "faible", 2: "moyenne", 3: "forte"}
 START_YEAR, END_YEAR = 1951, 2025
-REF_YEARS = 50
-REF_CHOICES = (30, 50, 75)
+REF_YEARS = END_YEAR - START_YEAR + 1                           # toute la série disponible (1951-2025)
 TREE_CLASS = 10
 TREE_H_DEFAULT = 15.0
 TREE_MIN_SHARE = 0.10
@@ -303,7 +302,7 @@ def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float) -> dict:
 
 
 def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[str], ee_account, indexes: list, inds: list, periods: Optional[list] = None,
-             depth: str = "deep", k: int = 3, ref_end: int = END_YEAR, ref_years: int = REF_YEARS, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
+             depth: str = "deep", k: int = 3, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
              clay_thr: tuple = CLAY_THRESHOLDS, tree_h: float = TREE_H_DEFAULT, tree_factor: float = 1.0, tree_share: float = TREE_MIN_SHARE,
              slope_thr: float = SLOPE_DEG_DEFAULT, on_progress: Optional[Callable[[int, int], None]] = None, chunk: int = CHUNK,
              workers: int = WORKERS) -> tuple[pd.DataFrame, dict]:
@@ -312,9 +311,9 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         raise ValueError("paramètre inconnu (profondeur, source d'argile, indice ou indicateur).")
     if any(i not in INDEXES for i in indexes) or any(i not in INDICATORS for i in inds):
         raise ValueError("indice ou indicateur inconnu.")
-    ref = (ref_end - ref_years + 1, ref_end)
-    if ref_years not in REF_CHOICES or ref[0] < START_YEAR or ref_end > END_YEAR or k not in (1, 2, 3, 4, 6, 12) or not 1 <= pct <= 50 or not 2 <= window <= 24:
-        raise ValueError("période de référence, échelle (mois), percentile (1 à 50) ou fenêtre (2 à 24 mois) invalide.")
+    ref = (START_YEAR, END_YEAR)                                  # période de référence = toute la série ERA5-Land utilisée
+    if k not in (1, 2, 3, 4, 6, 12) or not 1 <= pct <= 50 or not 2 <= window <= 24:
+        raise ValueError("échelle (mois), percentile (1 à 50) ou fenêtre (2 à 24 mois) invalide.")
     out = df.copy().reset_index(drop=True)
     lat = pd.to_numeric(out[lat_col], errors="coerce").to_numpy(float)
     lon = pd.to_numeric(out[lon_col], errors="coerce").to_numpy(float)
