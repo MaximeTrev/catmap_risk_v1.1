@@ -545,4 +545,9 @@ def georisques_summary(enr: pd.DataFrame, summary: dict, col: str = "gr_argiles"
     vals = enr[col].value_counts(dropna=False).head(8).to_dict() if col in enr.columns else {}
     rows.append({"mesure": f"valeurs lues dans {col}", "valeur": "; ".join(f"{k!r} → classe {brgm_class(k)} (×{v})" for k, v in vals.items()) or "colonne absente"})
     rows.append({"mesure": "chemins retenus", "valeur": str(summary.get("chemins"))})
+    try:
+        from catmap import georisques as _gr
+        rows.append({"mesure": "millésime RGA lu (couche → nb de points)", "valeur": str(_gr.RGA_STATE.get("stats") or "aucun")})
+    except Exception:
+        pass
     return rows
