@@ -223,6 +223,26 @@ class TestNationalCalibration(unittest.TestCase):
         self.assertFalse(gr.RGA_STATE["fallback"])
         self.assertEqual(gr.RGA_STATE["stats"], {"2026": 5})
 
+    def test_drought_by_cell(self):
+        pts = pd.DataFrame({"lat": [48.0, 48.01, 48.5], "lon": [2.0, 2.01, 2.5], "classe": [1, 2, 3]})
+        calls = []
+        def fake_est(reps, *a, **k):
+            calls.append(len(reps))
+            r = reps.copy()
+            for ind in dr.INDICATORS:
+                for idx in dr.INDEXES:
+                    for T in dr.rf.RETURN_PERIODS:
+                        r[dr.col(ind, idx, T)] = float(len(calls)) + T
+            r[dr.STATUS] = "ok"
+            return r, {"echecs": 0}
+        with mock.patch.object(dr, "estimate", side_effect=fake_est), mock.patch.object(dr, "era5_cells", return_value=(["a", "a", "b"], "test")):
+            out, s = dr.drought_by_cell(pts, None, None)
+            self.assertEqual(calls, [2])                         # 2 mailles pour 3 points
+            self.assertEqual(s["points_avec_secheresse"], 3)
+            self.assertEqual(out[dr.col("niveau", "sswi", 10)].nunique(), 1)
+            out2, s2 = dr.drought_by_cell(out, None, None)       # déjà calculé : aucun nouvel appel
+            self.assertEqual(calls, [2]); self.assertEqual(s2["cellules_calculees"], 0)
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
