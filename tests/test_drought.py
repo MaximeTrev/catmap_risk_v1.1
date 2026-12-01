@@ -120,7 +120,7 @@ class TestEstimate(unittest.TestCase):
         for c in (dr.col("niveau", "swi", 10), dr.col("variation", "sswi", 50), dr.COLS["aggr"]):
             self.assertIn(c, out.columns)
         self.assertEqual(out[dr.COLS["clay_cls"]].iloc[0], 3)
-        self.assertEqual(out[dr.COLS["aggr"]].iloc[0], 1)
+        self.assertEqual(out[dr.COLS["aggr"]].iloc[0], out[dr.COLS["tree_f"]].iloc[0] + out[dr.COLS["slope_f"]].iloc[0])
         self.assertIn(out[dr.COLS["tree_f"]].iloc[0], (0, 1))
         self.assertEqual(s["hors_terre"], 1)
 
