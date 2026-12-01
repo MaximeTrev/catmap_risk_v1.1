@@ -74,7 +74,7 @@ class TestSusceptibility(unittest.TestCase):
         self.assertNotIn("clay_100-200cm_mean", sg)
 
     def test_ref_years_choice(self):
-        self.assertEqual(dr.REF_CHOICES, (30, 50, 75))
+        self.assertEqual(dr.REF_YEARS, 75)
         self.assertIn(250, dr.rf.RETURN_PERIODS)
 
     def test_brgm_text(self):
@@ -132,7 +132,7 @@ class TestEstimate(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._run(depth="x")
         with self.assertRaises(ValueError):
-            self._run(ref_end=2030)
+            self._run(k=5)
         with self.assertRaises(ValueError):
             self._run(indexes=[])
 
