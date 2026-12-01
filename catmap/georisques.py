@@ -21,6 +21,10 @@ from typing import Callable, Optional
 import pandas as pd
 
 BASE_URL = "https://www.georisques.gouv.fr/api/v1/"
+# Retrait-gonflement des argiles : les chemins « rga » et « argiles » de l'API v1 renvoient 404 ; la couche publique Esri France (carte BRGM / Géorisques, millésime 2020,
+# polygones faible / moyen / fort, champs NIVEAU et ALEA) est interrogée à la place.
+RGA_ARCGIS = ("https://services.arcgis.com/d3voDfTFbHOCRwVR/ArcGIS/rest/services/"
+              "G%C3%A9orisques_Exposition_retrait_gonflement_des_argiles/FeatureServer/2/query")
 # Quotas annoncés : 1 appel/s sur resultats_rapport_risque, 5 appels/s sur les autres routes /api/v1, 1000/min au total.
 RATE_PER_MINUTE = {"rapport": 55, "default": 270}
 
@@ -43,12 +47,12 @@ DATASETS: tuple[Dataset, ...] = (
     Dataset("commune", "Risques recensés dans la commune (GASPAR)", ("gaspar/risques",), kind="labels"),
     Dataset("sismique", "Zonage sismique", ("zonage_sismique",), kind="scalar", fields=("zone_sismicite", "code_zone")),
     Dataset("radon", "Potentiel radon (commune)", ("radon",), kind="scalar", fields=("classe_potentiel",), by_insee=True),
-    Dataset("argiles", "Retrait-gonflement des argiles", ("argiles",), kind="scalar",
+    Dataset("argiles", "Retrait-gonflement des argiles", ("rga", "argiles"), kind="scalar",
             fields=("exposition", "codeExposition", "code_exposition")),
     Dataset("catnat", "Arrêtés de catastrophe naturelle (commune)", ("gaspar/catnat",), radius=True),
     Dataset("mvt", "Mouvements de terrain", ("mvt",), radius=True),
     Dataset("cavites", "Cavités souterraines", ("cavites",), radius=True),
-    Dataset("sis", "Secteurs d'information sur les sols (SIS)", ("ssp/sis", "sis"), radius=True),
+    Dataset("sis", "Secteurs d'information sur les sols (SIS)", ("sis", "ssp/sis", "ssp/conclusions_sis"), radius=True),
     Dataset("casias", "Anciens sites industriels (CASIAS)", ("ssp/casias",), radius=True, default=False),
     Dataset("icpe", "Installations classées (ICPE)", ("installations_classees",), radius=True),
     Dataset("tri", "Territoires à risque important d'inondation (TRI)", ("gaspar/tri",), radius=True, default=False),
@@ -110,10 +114,13 @@ def _get(url: str, params: dict, session, limiter: Optional[_RateLimiter], timeo
             continue
         code = r.status_code
         if code == 200:
+            body = (getattr(r, "text", "") or "").strip()
+            if not body:                                   # 200 sans contenu : aucune donnée à ce point
+                return {}, "", 200
             try:
                 return r.json(), "", 200
             except ValueError:
-                return None, "réponse non JSON", 200
+                return None, "réponse non JSON : " + re.sub(r"\s+", " ", body)[:70], 200
         if code in (429, 502, 503, 504):
             err = f"HTTP {code}"
             time.sleep(2.0 * (i + 1))
@@ -155,6 +162,15 @@ def _count(payload) -> int:
     if isinstance(payload, dict) and isinstance(payload.get("results"), int):
         return payload["results"]
     return len(items)
+
+
+def insee_from_coords(lat: float, lon: float, session=None, limiter=None) -> Optional[str]:
+    """Secours : API officielle des communes (geo.api.gouv.fr) quand GASPAR ne renvoie pas de code INSEE pour le point."""
+    payload, _, _ = _get("https://geo.api.gouv.fr/communes", {"lat": f"{lat:.6f}", "lon": f"{lon:.6f}", "fields": "code,nom",
+                                                           "format": "json"}, session, limiter, retries=2)
+    if isinstance(payload, list) and payload and isinstance(payload[0], dict) and payload[0].get("code"):
+        return str(payload[0]["code"])
+    return None
 
 
 def insee_from(payload) -> Optional[str]:
@@ -229,9 +245,43 @@ def _latlon(lat: float, lon: float) -> str:
     return f"{lon:.6f},{lat:.6f}"          # l'API attend « longitude,latitude »
 
 
+def rga_text(payload) -> tuple[Optional[str], str]:
+    """Texte d'exposition (« Exposition faible / moyenne / forte », ou nulle hors zone cartographiée) à partir de la réponse de la couche Esri ; (texte, erreur)."""
+    if not isinstance(payload, dict):
+        return None, "réponse inattendue"
+    if payload.get("error"):
+        return None, "erreur du service : " + str(payload["error"].get("message", payload["error"]))[:100]
+    feats = payload.get("features") or []
+    best = None
+    for f in feats:
+        a = (f or {}).get("attributes") or {}
+        lab = str(a.get("ALEA") or "").strip().lower()
+        lvl = {"faible": 1, "moyen": 2, "fort": 3}.get(lab)
+        if lvl is None and a.get("NIVEAU") is not None:
+            try:
+                lvl = int(round(float(a["NIVEAU"])))
+            except (TypeError, ValueError):
+                lvl = None
+        if lvl and (best is None or lvl > best):
+            best = lvl
+    return {1: "Exposition faible", 2: "Exposition moyenne", 3: "Exposition forte"}.get(best, "Exposition nulle (hors zones cartographiées)"), ""
+
+
+def _rga_arcgis(lat: float, lon: float, session=None, limiter=None):
+    params = {"geometry": f"{lon:.6f},{lat:.6f}", "geometryType": "esriGeometryPoint", "inSR": 4326, "spatialRel": "esriSpatialRelIntersects",
+              "outFields": "NIVEAU,ALEA", "returnGeometry": "false", "f": "json"}
+    payload, err, code = _get(RGA_ARCGIS, params, session, limiter)
+    if payload is None or err:
+        return {}, err or f"HTTP {code}", payload
+    txt, e = rga_text(payload)
+    return ({"gr_argiles": txt} if txt else {}), e, payload
+
+
 def query_dataset(ds: Dataset, lat: float, lon: float, radius_m: int, session=None, limiter=None,
                   path_hint: Optional[dict] = None, insee: Optional[str] = None):
     """Interroge un jeu de données pour un point. Retourne (valeurs, erreur, payload brut)."""
+    if ds.key == "argiles":
+        return _rga_arcgis(lat, lon, session, limiter)
     params = {"latlon": _latlon(lat, lon)}
     if ds.by_insee:
         if not insee:
@@ -242,15 +292,17 @@ def query_dataset(ds: Dataset, lat: float, lon: float, radius_m: int, session=No
     paths = ds.paths
     if path_hint and path_hint.get(ds.key) in ds.paths:
         paths = (path_hint[ds.key],)
-    payload, err, code = None, "", 0
+    payload, err, code, seen = None, "", 0, ""
     for p in paths:
         payload, err, code = _get(BASE_URL + p, params, session, limiter)
-        if code != 404 and err != "réponse non JSON":
+        if err.startswith("réponse non JSON") and not seen:
+            seen = f"{p} : {err}"
+        if code != 404 and not err.startswith("réponse non JSON"):
             if code == 200 and path_hint is not None:
                 path_hint[ds.key] = p
             break
     if payload is None:
-        return {}, ("chemin introuvable (HTTP 404)" if code == 404 else err), None
+        return {}, (seen or "chemin introuvable (HTTP 404)") if code == 404 else (seen or err), None
     k = ds.key
     if ds.kind == "report":
         return _flatten_report(payload), "", payload
@@ -298,6 +350,8 @@ def enrich_points(df: pd.DataFrame, lat_col: str, lon_col: str, selected: list[s
                     errs.append(f"commune: {e}")
             elif e:
                 errs.append(f"commune (code INSEE): {e}")
+        if not insee and need_insee:
+            insee = insee_from_coords(pt[0], pt[1], session, limiters["default"])
         vals["gr_code_insee"] = insee
         for k in selected:
             if k == "commune":
@@ -342,7 +396,7 @@ def probe(lat: float, lon: float, selected: list[str], radius_m: int = 1000, ses
     import json
     rows = []
     _, _, cp = query_dataset(BY_KEY["commune"], lat, lon, radius_m, session, None, {})
-    insee = insee_from(cp)
+    insee = insee_from(cp) or insee_from_coords(lat, lon, session)
     for k in selected:
         ds = BY_KEY[k]
         hints: dict = {}
@@ -351,6 +405,6 @@ def probe(lat: float, lon: float, selected: list[str], radius_m: int = 1000, ses
                      "objets": _count(payload) if payload is not None and ds.kind == "count" else None,
                      "valeurs lues": json.dumps(vals, ensure_ascii=False)[:200] if vals else "",
                      "réponse brute (extrait)": (json.dumps(payload, ensure_ascii=False)[:300] if payload is not None else "")})
-    rows.insert(0, {"jeu de données": "(code INSEE de la commune, via GASPAR)", "chemin": "gaspar/risques", "statut": "ok" if insee else "introuvable",
+    rows.insert(0, {"jeu de données": "(code INSEE de la commune, via GASPAR)", "chemin": "gaspar/risques, sinon geo.api.gouv.fr", "statut": "ok" if insee else "introuvable",
                     "objets": None, "valeurs lues": insee or "", "réponse brute (extrait)": ""})
     return rows
