@@ -42,5 +42,11 @@ class T(unittest.TestCase):
         self.assertIn("12 pays", sc.affected_text([f"p{i}" for i in range(12)]))
 
 
+class T3(unittest.TestCase):
+    def test_help(self):
+        self.assertIn("Aucune référence publiée", sc.RANKING_HELP)
+        self.assertIn("log2", sc.RANKING_HELP)
+
+
 if __name__ == "__main__":
     unittest.main()
