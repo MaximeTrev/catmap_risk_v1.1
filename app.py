@@ -54,6 +54,8 @@ from catmap import depth as dp
 from catmap import stagnation as sg
 from catmap import drought as dg
 from catmap import rga
+from catmap import scenario as scn
+from catmap import eventrain as er
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -4961,7 +4963,7 @@ def _natcal_block():
         pts_ = st.session_state.get("rga_pts")
         n_v = int(_num_help(st, "Points par lot", "Nombre de points tirés au hasard en France par lot (tirage différent à chaque lot). Chaque lot s'ajoute aux précédents, "
                             "les doublons sont supprimés. Compter environ 4 minutes par millier de points (Géorisques : 270 requêtes par minute au plus) : 30 000 points ≈ 2 heures "
-                            "en plusieurs lots.", min_value=20, max_value=5000, value=1000, step=20, key="sc_nn"))
+                            "en plusieurs lots. Au-delà de 1 000 points par lot, une coupure de connexion fait perdre du temps : privilégier 1 000.", min_value=20, max_value=2000, value=1000, step=20, key="sc_nn"))
         c_a, c_b = st.columns(2)
         run_batch = c_a.button(f"Ajouter un lot de {n_v} points", key="sc_natcal")
         if c_b.button("Repartir de zéro", key="sc_natcal_reset"):
@@ -4981,27 +4983,40 @@ def _natcal_block():
         if run_batch:
             ee_p, ee_a = _ee_credentials()
             bar = st.progress(0.0)
+            before = 0 if pts_ is None else len(pts_)
+            added, drop_dup, n_drawn, origin = 0, 0, 0, ""
             try:
                 with st.spinner("Tirage des points…"):
                     samp, origin = dg.france_random(ee_p, ee_a, n_v, seed=int(time.time()) % 1_000_000)
+                n_drawn = len(samp)
                 with st.spinner("Lecture de l'argile, des arbres et de la pente aux points tirés…"):
                     cl = dg.clay_at_points(ee_p, ee_a, samp, "lat", "lon", on_progress=lambda i, n: bar.progress(0.3 * i / max(1, n)))
-                with st.spinner("Interrogation de Géorisques (plusieurs minutes)…"):
-                    enr, gsum = gr.enrich_points(cl, "lat", "lon", ["argiles"], max_points=len(cl), on_progress=lambda i, n: bar.progress(0.3 + 0.7 * i / max(1, n)))
-                st.session_state["sc_natcal_gdiag"] = dg.georisques_summary(enr, gsum)
-                enr["classe"] = [np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))]
-                new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "tree", "slope", "classe"]].dropna(subset=["clay_ol", "clay_sg", "classe"])
-                before = 0 if pts_ is None else len(pts_)
-                allp, dup = rga.dedupe(new_ if pts_ is None else pd.concat([pts_, new_], ignore_index=True))
-                st.session_state["rga_pts"] = allp
-                pts_ = allp
+                step = 250
+                gdiag_all = []
+                for a0 in range(0, len(cl), step):                      # Géorisques par paquets : chaque paquet est conservé tout de suite (une coupure ne perd pas tout)
+                    part = cl.iloc[a0:a0 + step].reset_index(drop=True)
+                    with st.spinner(f"Interrogation de la carte BRGM : {a0 + len(part)} / {len(cl)} points…"):
+                        enr, gsum = gr.enrich_points(part, "lat", "lon", ["argiles"], max_points=len(part))
+                    gdiag_all.append((enr, gsum))
+                    enr["classe"] = [np.nan if (v := dg.brgm_class(t)) is None else v for t in enr.get("gr_argiles", pd.Series([None] * len(enr)))]
+                    new_ = enr[["lat", "lon", "clay_ol", "clay_sg", "tree", "slope", "classe"]].dropna(subset=["clay_ol", "clay_sg", "classe"])
+                    cur = st.session_state.get("rga_pts")
+                    allp, dup = rga.dedupe(new_ if cur is None else pd.concat([cur, new_], ignore_index=True))
+                    st.session_state["rga_pts"] = allp
+                    st.session_state["sc_natcal_gdiag"] = dg.georisques_summary(enr, gsum)
+                    added += len(new_)
+                    drop_dup += dup
+                    bar.progress(min(1.0, 0.3 + 0.7 * (a0 + len(part)) / max(1, len(cl))))
+                pts_ = st.session_state.get("rga_pts")
                 st.session_state.pop("rga_reports", None)
-                st.session_state["sc_natcal_res"] = dg.build_calibration(allp["clay_ol"].to_numpy(float), allp["clay_sg"].to_numpy(float), allp["classe"].to_numpy(float),
-                                                                         pd.Timestamp.now().strftime("%Y-%m-%d"))
-                st.success(f"Lot traité : {len(new_)} points avec classe BRGM sur {len(enr)} tirés (tirage : {origin}) ; {dup} doublon(s) supprimé(s) ; "
-                           f"total {before} → {len(allp)} points.")
-            except (dg.TileError, ValueError) as e:
-                st.error(f"Calibrage : {e}")
+                if pts_ is not None and len(pts_):
+                    st.session_state["sc_natcal_res"] = dg.build_calibration(pts_["clay_ol"].to_numpy(float), pts_["clay_sg"].to_numpy(float), pts_["classe"].to_numpy(float),
+                                                                              pd.Timestamp.now().strftime("%Y-%m-%d"))
+                st.success(f"Lot traité : {added} points avec classe BRGM sur {n_drawn} tirés (tirage : {origin}) ; {drop_dup} doublon(s) supprimé(s) ; "
+                           f"total {before} → {0 if pts_ is None else len(pts_)} points.")
+            except Exception as e:                                       # noqa: BLE001 - on garde ce qui est déjà lu et on dit pourquoi
+                pts_ = st.session_state.get("rga_pts")
+                st.error(f"Lot interrompu ({type(e).__name__} : {str(e)[:200]}). Points conservés : {0 if pts_ is None else len(pts_)} (dont {added} de ce lot). Relancez un lot plus petit (1 000 points).")
             bar.empty()
         done_n = 0 if pts_ is None else len(pts_)
         n_dr = 0 if pts_ is None else int(pts_[[c for c in rga.drought_columns() if c in pts_.columns]].notna().any(axis=1).sum()) if any(c in pts_.columns for c in rga.drought_columns()) else 0
@@ -5388,9 +5403,154 @@ def _secheresse_section():
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
 
 
+@st.cache_data(show_spinner=False, ttl=86400)
+def _lsib_names(project: str) -> list:
+    ee_p, ee_a = _ee_credentials()
+    coast.init_ee(ee_p, ee_a)
+    return sorted(coast._ee().FeatureCollection("USDOS/LSIB_SIMPLE/2017").aggregate_array("country_na").getInfo())
+
+
+def _box_picker(key: str):
+    """Carte avec outil rectangle (aucune limite de taille) ; renvoie (sud, ouest, nord, est) ou None."""
+    try:
+        import folium
+        from folium.plugins import Draw
+        from streamlit_folium import st_folium
+    except ImportError:
+        st.caption("streamlit-folium absent : saisissez la boîte à la main.")
+        return None
+    m = folium.Map(location=[30, 10], zoom_start=2, world_copy_jump=True)
+    Draw(export=False, draw_options={"polyline": False, "polygon": False, "circle": False, "marker": False, "circlemarker": False, "rectangle": True},
+         edit_options={"edit": False, "remove": True}).add_to(m)
+    out = st_folium(m, height=420, returned_objects=["last_active_drawing"], key=key, use_container_width=True)
+    g = (out or {}).get("last_active_drawing")
+    try:
+        ring = g["geometry"]["coordinates"][0]
+        lons, lats = [c[0] for c in ring], [c[1] for c in ring]
+        return (round(min(lats), 3), round(max(min(lons), -180.0), 3), round(max(lats), 3), round(min(max(lons), 180.0), 3))
+    except (TypeError, KeyError, IndexError):
+        return None
+
+
+def _scenario_perimeter(prefix: str):
+    """Choix du périmètre : pays (un ou plusieurs) ou boîte dessinée / saisie. Renvoie un ``Perimeter``."""
+    mode = st.radio("Périmètre", ["Pays", "Boîte sur une carte"], horizontal=True, key=prefix + "per_mode")
+    if mode == "Pays":
+        ee_p, _ = _ee_credentials()
+        try:
+            names = _lsib_names(ee_p or "")
+        except Exception as e:                                      # noqa: BLE001
+            names = []
+            st.warning(f"Liste des pays indisponible ({type(e).__name__}) : saisissez les noms (LSIB, en anglais) séparés par des virgules.")
+        if names:
+            ctry = st.multiselect("Pays", names, key=prefix + "per_ctry")
+        else:
+            ctry = [x.strip() for x in st.text_input("Pays (séparés par des virgules)", key=prefix + "per_ctry_txt").split(",") if x.strip()]
+        return scn.Perimeter(countries=list(ctry))
+    drawn = _box_picker(prefix + "per_map")
+    if drawn:
+        st.session_state[prefix + "box"] = drawn
+    b = st.session_state.get(prefix + "box", (35.0, -10.0, 60.0, 30.0))
+    c = st.columns(4)
+    s_ = c[0].number_input("Sud (°)", -90.0, 90.0, float(b[0]), key=prefix + f"bs{b}")
+    w_ = c[1].number_input("Ouest (°)", -180.0, 180.0, float(b[1]), key=prefix + f"bw{b}")
+    n_ = c[2].number_input("Nord (°)", -90.0, 90.0, float(b[2]), key=prefix + f"bn{b}")
+    e_ = c[3].number_input("Est (°)", -180.0, 180.0, float(b[3]), key=prefix + f"be{b}")
+    st.caption("Dessinez un rectangle avec l'outil de la carte (ou saisissez les 4 bornes). Aucune limite de taille : un continent est possible, avec un calcul plus long.")
+    return scn.Perimeter(bbox=(s_, w_, n_, e_))
+
+
+def _scenario_section():
+    st.subheader("Scénario : rejeu d'un événement")
+    st.markdown("Choisissez un type d'événement, **une période et un périmètre** (pays ou boîte). La période de retour de l'événement est lue **sur la période choisie seulement**.")
+    kind = st.selectbox("Type d'événement", ["Inondation", "Tempête", "Ouragan", "Sécheresse"], key="scn_kind")
+    c1, c2 = st.columns(2)
+    d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
+    d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
+    per = _scenario_perimeter("scn_")
+    if kind != "Inondation":
+        st.caption(f"Scénario « {kind} » : période et périmètre sont pris en compte ; le calcul de l'aléa de ce type est l'étape suivante (voir le plan).")
+        return
+    st.markdown("**Inondation**")
+    haz = st.multiselect("Aléas à estimer", ["Stagnation (ruissellement)", "Débordement"], default=["Stagnation (ruissellement)", "Débordement"], key="scn_haz")
+    _help_line("Période de retour de l'événement (pluie, ERA5-Land)",
+               "**Principe** : pour chaque maille ERA5-Land (≈ 11 km) du périmètre, on prend la pluie cumulée maximale de l'événement pour chaque durée (1, 3, 6, 24 h, 7 jours) sur la "
+               "période choisie ; on la compare à la loi des valeurs extrêmes (GEV, moments L, 1951-2025) ajustée sur les 75 maxima annuels, ce qui donne une période de retour par "
+               "maille et par durée. Par défaut, la durée la plus sévère est retenue.\n\n"
+               "**Hypothèses** : maxima annuels indépendants et stationnaires ; les fenêtres de pluie se terminent dans la période mais peuvent commencer avant (jusqu'à 7 jours) ; "
+               "périodes de retour bornées à 10 000 ans, au-delà de 250 ans extrapolation. **Limites** : réanalyse (≈ 11 km) qui sous-estime les pluies convectives extrêmes ; "
+               "série de 75 ans.\n\n**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_themes(("Données", ["era5land"]), ("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+    dur = _select_help("Durée", "Plus sévère des durées : maximum des périodes de retour des 5 durées. Sinon une seule durée (heures).", [0, 1, 3, 6, 24, 168], key="scn_dur",
+                       format_func=lambda h: "Plus sévère des 5 durées" if h == 0 else f"{h} h")
+    with st.expander("Option Earth Engine : export unique des paramètres de la loi (à faire une fois)"):
+        st.caption("Calcule et exporte en 12 tuiles les paramètres GEV de chaque durée à partir des 75 années exportées. Ensuite, un scénario ne coûte que quelques calculs d'image. "
+                   "À lancer quand l'assemblage des années est terminé.")
+        b1, b2 = st.columns(2)
+        if b1.button("Lancer l'export des paramètres GEV", key="scn_exp"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                coast.init_ee(ee_p, ee_a)
+                ee = coast._ee()
+                yrs = rf.available_years(ee, ee_p)
+                started = er.submit_gev_export(ee, ee_p, yrs)
+                st.success(f"{len(started)} tâche(s) lancée(s) sur {len(yrs)} années (suivre dans le gestionnaire de tâches Earth Engine)." if started else "Toutes les tuiles existent déjà.")
+            except Exception as e:                                  # noqa: BLE001
+                st.error(f"Export : {type(e).__name__} : {str(e)[:250]}")
+        if b2.button("Diagnostic des paramètres GEV", key="scn_diag"):
+            ee_p, ee_a = _ee_credentials()
+            with st.spinner("Comparaison avec l'ajustement Python…"):
+                st.session_state["scn_diag_rows"] = er.diagnose(ee_p, ee_a, ee_p or "")
+        if st.session_state.get("scn_diag_rows"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["scn_diag_rows"]), hide_index=True)
+    if st.button("Calculer la période de retour de l'événement", key="scn_go", disabled=not haz):
+        try:
+            sd, ed = scn.check_period(d0, d1)
+            if (ed - sd).days > 31:
+                st.warning("Période de plus de 31 jours : le calcul de pluie sera long et peut échouer ; privilégiez l'épisode pluvieux.")
+            ee_p, ee_a = _ee_credentials()
+            coast.init_ee(ee_p, ee_a)
+            ee = coast._ee()
+            region = scn.ee_region(per, ee)
+            with st.spinner("Calcul de la pluie de l'événement et des périodes de retour par maille…"):
+                t = er.event_rp_image(ee, ee_p, sd, ed, int(dur) or None)
+                h, summ, ctry = er.dashboard(ee, t, region)
+            st.session_state["scn_flood"] = {"h": h, "summ": summ, "ctry": ctry, "per": (per.countries, per.bbox), "dates": (str(sd), str(ed)), "dur": int(dur)}
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Scénario : {type(e).__name__} : {str(e)[:300]}")
+    r = st.session_state.get("scn_flood")
+    if not r:
+        return
+    sm_ = r["summ"]
+    st.markdown("**Tableau de bord des périodes de retour**")
+    if not sm_.get("n"):
+        st.caption("Aucune maille avec une période de retour sur ce périmètre (mer, ou paramètres GEV absents : voir le diagnostic).")
+        return
+    txt = (f"Période de retour médiane : {sm_['mediane']:.0f} ans. Période la plus haute : {sm_['maximum']:.0f} ans "
+           f"(classe « {sm_['classe_haute']} » : {sm_['part_classe_haute']:.1f} % des {sm_['n']} mailles).")
+    st.markdown(txt)
+    ct = r["ctry"]
+    names_hit = list(ct["pays"]) if len(ct) else []
+    st.caption("Secteurs touchés : " + scn.affected_text(names_hit))
+    try:
+        import plotly.graph_objects as go
+        fig = go.Figure(go.Bar(x=r["h"]["classe"], y=r["h"]["mailles"], text=[f"{v:.1f} %" for v in r["h"]["part (%)"]], textposition="outside"))
+        fig.update_layout(title="Répartition des mailles par période de retour de l'événement", xaxis_title="Période de retour (ans)", yaxis_title="Nombre de mailles",
+                          height=360, margin=dict(l=10, r=10, t=50, b=10))
+        st.plotly_chart(fig, use_container_width=True, key="scn_fig_rp")
+    except ImportError:
+        _stretch(st.dataframe, r["h"], hide_index=True)
+    if len(ct):
+        _help_line("Pays les plus touchés (score de gravité)", scn.RANKING_HELP + "\n\n" + refs_themes(("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+        _stretch(st.dataframe, ct.head(20), hide_index=True)
+        st.download_button("Télécharger le classement des pays (CSV)", _csv_bytes(ct), "scenario_pays.csv", "text/csv", key="scn_dl_c")
+    st.download_button("Télécharger la répartition (CSV)", _csv_bytes(r["h"]), "scenario_repartition.csv", "text/csv", key="scn_dl_h")
+    st.caption("Étape suivante : hauteurs d'eau (stagnation, débordement) avec la saturation du sol, puis import d'un portefeuille et estimation des dommages.")
+
+
 def page_risques_climatiques():
     st.title("Risque climatiques")
-    tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
+    tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques", "Scénario"])
     with tabs[0]:
         _safe_tab(_exposition_section, "Débordement et submersion")
     with tabs[1]:
@@ -5405,6 +5565,8 @@ def page_risques_climatiques():
         _safe_tab(_secheresse_section, "Sécheresse")
     with tabs[6]:
         _safe_tab(_georisques_section, "Géorisques")
+    with tabs[7]:
+        _safe_tab(_scenario_section, "Scénario")
 
 
 PAGES = {"Géolocalisation": page_geolocalisation, "Temps réel": page_temps_reel,
