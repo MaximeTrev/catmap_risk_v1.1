@@ -1,0 +1,73 @@
+{
+ "methode": "quantiles appariés : les parts de points par classe d'argile reproduisent celles des classes BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte)",
+ "date": "2026-12-02",
+ "n": 30847,
+ "sources": {
+  "ol": {
+   "n": 30847,
+   "spearman": 0.318,
+   "auc": 0.682,
+   "mediane_par_classe": {
+    "nulle": 23.5,
+    "faible": 23.1,
+    "moyenne": 26.2,
+    "forte": 28.9
+   },
+   "seuils_apparies": [
+    22.4,
+    24.8,
+    30.5
+   ],
+   "accord_seuils_par_defaut": 0.326,
+   "seuils": [
+    22.4,
+    24.8,
+    30.5
+   ]
+  },
+  "sg": {
+   "n": 30847,
+   "spearman": 0.186,
+   "auc": 0.619,
+   "mediane_par_classe": {
+    "nulle": 27.1,
+    "faible": 25.8,
+    "moyenne": 29.0,
+    "forte": 29.8
+   },
+   "seuils_apparies": [
+    24.8,
+    27.3,
+    33.0
+   ],
+   "accord_seuils_par_defaut": 0.319,
+   "seuils": [
+    24.8,
+    27.3,
+    33.0
+   ]
+  },
+  "mean": {
+   "n": 30847,
+   "spearman": 0.299,
+   "auc": 0.679,
+   "mediane_par_classe": {
+    "nulle": 25.2,
+    "faible": 24.3,
+    "moyenne": 27.7,
+    "forte": 29.4
+   },
+   "seuils_apparies": [
+    23.9,
+    26.1,
+    31.3
+   ],
+   "accord_seuils_par_defaut": 0.331,
+   "seuils": [
+    23.9,
+    26.1,
+    31.3
+   ]
+  }
+ }
+}
