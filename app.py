@@ -56,6 +56,7 @@ from catmap import drought as dg
 from catmap import rga
 from catmap import scenario as scn
 from catmap import eventrain as er
+from catmap import scenflood as scf
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5519,8 +5520,12 @@ def _scenario_section():
         except Exception as e:                                      # noqa: BLE001
             st.error(f"Scénario : {type(e).__name__} : {str(e)[:300]}")
     r = st.session_state.get("scn_flood")
-    if not r:
-        return
+    if r:
+        _scenario_flood_dashboard(r)
+    _scenario_flood_portfolio(d0, d1, haz, int(dur))
+
+
+def _scenario_flood_dashboard(r: dict) -> None:
     sm_ = r["summ"]
     st.markdown("**Tableau de bord des périodes de retour**")
     if not sm_.get("n"):
@@ -5545,7 +5550,58 @@ def _scenario_section():
         _stretch(st.dataframe, ct.head(20), hide_index=True)
         st.download_button("Télécharger le classement des pays (CSV)", _csv_bytes(ct), "scenario_pays.csv", "text/csv", key="scn_dl_c")
     st.download_button("Télécharger la répartition (CSV)", _csv_bytes(r["h"]), "scenario_repartition.csv", "text/csv", key="scn_dl_h")
-    st.caption("Étape suivante : hauteurs d'eau (stagnation, débordement) avec la saturation du sol, puis import d'un portefeuille et estimation des dommages.")
+
+
+def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
+    """Hauteurs d'eau de l'événement (stagnation, débordement) aux points d'un portefeuille, avec la saturation du sol au début de la période."""
+    st.markdown("**Hauteurs d'eau de l'événement sur un portefeuille**")
+    _help_line("Méthode : hauteurs d'eau de l'événement",
+               "**Pluie** : série horaire ERA5-Land de la maille du point sur la période choisie.\n\n"
+               "**Saturation du sol au début** (deux méthodes) : *humidité ERA5-Land* : humidité 0–28 cm à l'heure de début, comparée aux valeurs du même mois sur 1951-2025 ; "
+               "tiers inférieur → condition sèche (I), tiers supérieur → humide (III) (seuils de tiers : hypothèse CatMap). *Pluie des 5 jours précédents* : seuils du SCS (36 et 53 mm "
+               "en saison de végétation, 13 et 28 mm au repos ; saison = avril à septembre au nord de l'équateur, octobre à mars au sud, toujours en zone tropicale : approximation CatMap). "
+               "La condition corrige le CN (CN I et CN III du SCS).\n\n"
+               "**Stagnation** : ruissellement SCS-CN de la pluie cumulée, volume amont × f, hydrogramme unitaire triangulaire du SCS, bilan de la maille avec évacuation de Manning (pas de "
+               "30 min, jusqu'à 24 h après la fin) ; hauteur **maximale**. **Débordement** : pluie maximale sur la durée choisie, SCS-CN, débit de pointe, Manning (largeur de Moody et "
+               "Troutman), hauteur du chenal − HAND.\n\n"
+               "**Limites** : ERA5-Land (≈ 11 km) sous-estime les pluies convectives ; une série par maille ; pas de redistribution de la pluie dans la maille ; mêmes limites que les onglets "
+               "Ruissellement et Débordement pour les hauteurs. **Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_themes(("Ruissellement et saturation", ["scscn", "tr55"]), ("Écoulement", ["manning"]), ("Largeur de chenal", ["andreadis"]), ("HAND", ["hand"])),
+               wide=True, label_style="font-size:.875rem")
+    df, lat_c, lon_c, name = _points_input("scp_")
+    if df is None:
+        return
+    sat = _select_help("Saturation du sol au début", "Humidité ERA5-Land au début de la période (centile du mois), ou pluie des 5 jours précédents (SCS).", list(scf.SAT_METHODS),
+                       key="scn_sat", format_func=lambda k: scf.SAT_METHODS[k])
+    g1, g2 = st.columns(2)
+    width = _num_help(g1, "Largeur de sortie (m)", "Largeur d'écoulement de la maille vers l'aval (stagnation) ; 90 m = largeur de la maille.", min_value=10.0, max_value=1000.0, value=90.0,
+                      step=10.0, key="scn_w")
+    drain = _num_help(g2, "Capacité du réseau (mm/h)", "Capacité d'évacuation du réseau pluvial (stagnation) ; 0 = aucun réseau.", left=True, min_value=0.0, max_value=200.0, value=0.0, step=1.0,
+                      key="scn_dr")
+    hz = tuple(k for k, lab in (("stag", "Stagnation (ruissellement)"), ("deb", "Débordement")) if lab in haz)
+    if st.button("Estimer les hauteurs d'eau de l'événement", key="scn_est", disabled=not hz):
+        ee_p, ee_a = _ee_credentials()
+        bar = st.progress(0.0)
+        try:
+            with st.spinner("Lecture de la pluie, de la saturation et du terrain…"):
+                res_, summ_ = scf.estimate(df, lat_c, lon_c, ee_p, ee_a, d0, d1, hz, sat, int(dur) or 24, float(width), float(drain),
+                                           on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+            st.session_state["scn_est_res"] = (name, res_, summ_)
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Hauteurs d'eau : {type(e).__name__} : {str(e)[:300]}")
+        bar.empty()
+    got = st.session_state.get("scn_est_res")
+    if not got or got[0] != name:
+        return
+    _, res_, summ_ = got
+    m = st.columns(3)
+    m[0].metric("Points", summ_["points"])
+    m[1].metric("Mailles ERA5-Land", summ_["mailles"])
+    m[2].metric("Mailles en échec", summ_["echecs"])
+    st.caption(f"Période {summ_['periode'][0]} → {summ_['periode'][1]} ; saturation : {scf.SAT_METHODS[summ_['saturation']]} ; conditions d'humidité : {summ_['amc']} ; grille : {summ_['grille']}.")
+    _cross_table(res_, [c for c in res_.columns if c.startswith("scenario_")], res_[scf.STATUS] == "ok", "scn_tbl", "Seulement les points calculés")
+    st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_scenario_inondation.csv", "text/csv", key="scn_dl")
+    st.caption("Étape suivante : estimation des dommages du portefeuille à partir de ces hauteurs d'eau.")
 
 
 def page_risques_climatiques():
