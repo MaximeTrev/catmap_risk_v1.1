@@ -139,3 +139,27 @@ def affected_text(countries: list, continents: Optional[list] = None) -> str:
     elif cs:
         parts.append(f"{len(cs)} pays touchés")
     return " ; ".join(parts) or "Secteurs non identifiés."
+
+
+RANKING_HELP = ("**Score de gravité par pays** : moyenne, sur les mailles du pays, de log2 de la période de retour (au moins 1 an). Plus la distribution des mailles est orientée "
+                "vers les hautes périodes de retour, plus le score est élevé ; un pays est donc d'autant plus touché que beaucoup de mailles dépassent des événements rares.\n\n"
+                "**Pourquoi un logarithme** : la période de retour T est l'inverse de la probabilité annuelle de dépassement (p = 1/T) ; elle varie de 2 à plus de 250 ans, de sorte qu'une "
+                "moyenne brute serait dominée par quelques mailles extrêmes. Le log2 compte les « doublements » de rareté : passer de 10 à 20 ans pèse autant que de 100 à 200 ans.\n\n"
+                "**Hypothèses** : toutes les mailles ont le même poids (maille ERA5-Land de 0,1°, sans pondération par la surface, l'exposition ou la valeur assurée) ; période de retour "
+                "bornée à 1 an en bas. **Aucune référence publiée** pour ce score : c'est un choix de CatMap. Le tableau donne aussi la médiane, le maximum et la part des mailles à "
+                "10 ans ou plus pour recouper le classement.\n\n"
+                "La période de retour est celle de la loi des valeurs extrêmes (GEV) ajustée par moments L sur 1951-2025 (Hosking et al., 1985).")
+
+
+def ee_region(p: "Perimeter", ee):
+    """Région Earth Engine du périmètre : boîte (antiméridien admis par découpage en deux rectangles) ou union des pays (LSIB)."""
+    err = p.validate()
+    if err:
+        raise ValueError(" ".join(err))
+    if p.bbox is not None:
+        s, w, n, e = p.bbox
+        if w <= e:
+            return ee.Geometry.Rectangle([w, s, e, n], None, False)
+        return ee.Geometry.MultiPolygon([[[w, s], [180, s], [180, n], [w, n]], [[-180, s], [e, s], [e, n], [-180, n]]], None, False)
+    fc = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017").filter(ee.Filter.inList("country_na", list(p.countries)))
+    return fc.geometry()
