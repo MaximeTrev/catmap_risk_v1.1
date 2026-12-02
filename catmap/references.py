@@ -191,7 +191,7 @@ def refs_themes(*groups, title: str = "Références") -> str:
     for name, keys in groups:
         seen, lines = set(), []
         for k in keys:
-            for r in CITES.get(k, []):
+            for r in (CITES.get(k) or REFS.get(k, [])):
                 if r not in seen:
                     seen.add(r)
                     lines.append("• " + r)
