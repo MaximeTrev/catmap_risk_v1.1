@@ -5606,7 +5606,7 @@ def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
 
 def page_risques_climatiques():
     st.title("Risque climatiques")
-    tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques", "Scénario"])
+    tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
     with tabs[0]:
         _safe_tab(_exposition_section, "Débordement et submersion")
     with tabs[1]:
@@ -5621,12 +5621,15 @@ def page_risques_climatiques():
         _safe_tab(_secheresse_section, "Sécheresse")
     with tabs[6]:
         _safe_tab(_georisques_section, "Géorisques")
-    with tabs[7]:
-        _safe_tab(_scenario_section, "Scénario")
+
+
+def page_scenario():
+    st.title("Scénario")
+    _safe_tab(_scenario_section, "Scénario")
 
 
 PAGES = {"Géolocalisation": page_geolocalisation, "Temps réel": page_temps_reel,
-         "Risque climatiques": page_risques_climatiques}
+         "Risque climatiques": page_risques_climatiques, "Scénario": page_scenario}
 
 
 def main():
