@@ -5076,7 +5076,7 @@ def _natcal_block():
 
 @st.cache_data(show_spinner=False)
 def _rga_file_points(mtime: float):
-    return rga.load_points()
+    return rga.load_points_diag()
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
@@ -5136,7 +5136,7 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
     cfg = dict(rga.CFG)
     if pts is None:
         f_ = rga.points_path()
-        pts, cfg = _rga_file_points(f_.stat().st_mtime if f_.exists() else 0.0)
+        pts, cfg, why = _rga_file_points(f_.stat().st_mtime if f_.exists() else 0.0)
     _help_line("Méthode du risque RGA",
                "**Principe** : pour chaque période de retour, un score ordinal (régression logistique ordinale) relie l'argile (%) et la sévérité de la sécheresse (niveau, intensité ou "
                "variation) à la classe d'exposition de la carte BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte). Les trois seuils de score définissent les 4 classes : le résultat a "
@@ -5155,6 +5155,8 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
                              ("Arbres et pente", ["dgaln"])), wide=True, label_style="font-size:.875rem")
     if pts is None or "classe" not in pts.columns:
         st.caption("Aucun jeu de points : construisez-le avec le bloc « Jeu de points national » ou placez `data/drought/rga_points.json` dans le dépôt.")
+        if st.session_state.get("rga_pts") is None:
+            st.caption("Lecture du fichier du dépôt : " + why)
         return
     have_dr = [c for c in rga.drought_columns() if c in pts.columns and pts[c].notna().any()]
     st.caption(f"Jeu de points : {len(pts)} points, dont {int(pts[have_dr].notna().any(axis=1).sum()) if have_dr else 0} avec la sécheresse ; réglages de la sécheresse du fichier : "
