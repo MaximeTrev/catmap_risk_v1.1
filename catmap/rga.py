@@ -35,6 +35,7 @@ AGG_MODES = {"none": "Aucun", "add": "Ajout au niveau (+0,2 pente, +0,3 arbre)",
 ALEA_THR = (-1.0, -1.5, -2.0)                     # SSWI de niveau : modérée, sévère, extrême (classes de McKee et al., 1993)
 ALEA_LABELS = {0: "aucun", 1: "modéré", 2: "sévère", 3: "extrême"}
 SUSC_MODES = {"fit": "Calibrée sur la carte du BRGM", "nofit": "Sans calibrage BRGM (seuils d'argile)"}
+AGG_CHOICES = {"none": "Aucun", "slope": "Pente seule (+0,2)", "tree": "Arbres seuls (+0,3)", "both": "Pente et arbres (+0,2 et +0,3)"}
 CUT_MODES = {"parts": "Proportions des classes BRGM", "fit": "Seuils de l'ajustement"}
 
 
@@ -292,7 +293,8 @@ def risk(df: pd.DataFrame, mode: str, rep: Optional[dict], src: str, clay_cls_co
     su = susceptibility(df, mode, rep, src, clay_cls_col, ol, sg)
     al = alea_class(level)
     cl = cross(su, al)
-    sc = add_bonus(cl, np.asarray(slope, float) >= slope_thr, np.asarray(tree, float) >= tree_share) if aggr == "add" else cl
+    use_s, use_t = aggr in ("add", "both", "slope"), aggr in ("add", "both", "tree")
+    sc = add_bonus(cl, (np.asarray(slope, float) >= slope_thr) & use_s, (np.asarray(tree, float) >= tree_share) & use_t) if (use_s or use_t) else cl
     return {"susceptibilite": su, "alea": al, "classe": cl, "score": sc}
 
 
