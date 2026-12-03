@@ -5131,102 +5131,71 @@ def _rga_plots(rep: dict, T) -> None:
 
 
 def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
-    """Risque RGA : ajustement sur le jeu de points national (relu à chaque fois, aucun modèle n'est enregistré), graphiques, verdict, application aux points de l'utilisateur."""
-    st.markdown("**Risque RGA calibré sur la carte du BRGM**")
+    """Risque RGA = susceptibilité (argile, calée ou non sur le BRGM) × aléa (sécheresse) + aggravants (pente, arbre). Aucun modèle n'est enregistré : réajusté à la demande."""
+    st.markdown("**Risque RGA : susceptibilité × aléa sécheresse**")
     pts = st.session_state.get("rga_pts")
     cfg = dict(rga.CFG)
+    why = ""
     if pts is None:
         f_ = rga.points_path()
         pts, cfg, why = _rga_file_points(f_.stat().st_mtime if f_.exists() else 0.0)
     _help_line("Méthode du risque RGA",
-               "**Principe** : pour chaque période de retour, un score ordinal (régression logistique ordinale) relie l'argile (%) et la sévérité de la sécheresse (niveau, intensité ou "
-               "variation) à la classe d'exposition de la carte BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte). Les trois seuils de score définissent les 4 classes : le résultat a "
-               "donc **la typologie et le nombre de classes du BRGM, partout dans le monde**. Le modèle est réajusté à chaque fois sur **tout** le jeu de points national "
-               "(`data/drought/rga_points.json`) : 500 points, il s'ajuste sur 500 ; 30 000, sur 30 000.\n\n"
-               "**Seuils** : « proportions des classes BRGM » (le modèle reproduit la part de points de chaque classe) ou seuils de l'ajustement.\n\n"
-               "**Facteurs aggravants** : *ajout* : score = classe + 0,2 si pente forte + 0,3 si arbre à proximité (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0 ; "
-               "ex. classe 3 avec pente et arbre : 3,5. *Dans l'ajustement* : pente et arbre deviennent des variables du modèle, sans ajout. Seuils d'arbre et de pente : ceux "
-               "des champs ci-dessus.\n\n"
-               "**Sans calibrage BRGM** : classe d'argile (repères USDA ou seuils ci-dessus) conservée si le SSWI de niveau atteint la sécheresse modérée (≤ −1), sinon 0. "
-               "Disponible pour le SSWI de niveau seulement.\n\n"
-               "**Validation** : blocs spatiaux de 1° (5 plis), accord mesuré par le kappa pondéré (échelle de Landis et Koch), comparaison avec un modèle « argile seule ».\n\n"
-               "**Limites** : la carte BRGM est une susceptibilité géologique (1/50 000) ; elle dépend surtout de la géologie, l'effet de l'aléa climatique est difficile à isoler en France ; "
-               "transposition hors de France non validée. Données brutes via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).\n\n"
-               + refs_themes(("Régression ordinale", ["ordinal"]), ("Accord entre classes", ["kappa"]), ("Validation spatiale", ["spatialcv"]), ("Sécheresse modérée", ["sswi"]),
+               "**Trois maillons** : *susceptibilité* (le terrain : argile) × *aléa* (la sécheresse : SSWI de niveau pour chaque période de retour) = *risque RGA*, puis *facteurs aggravants* "
+               "(pente, arbre). Le risque a **la typologie du BRGM (classes 0 nulle, 1 faible, 2 moyenne, 3 forte), partout dans le monde**.\n\n"
+               "**Susceptibilité, calibrée** : régression logistique ordinale sur l'**argile seule** (%), ajustée sur **tout** le jeu de points (`data/drought/rga_points.json`, rien n'est enregistré). "
+               "Trois seuils de score donnent 4 classes : « proportions BRGM » (le modèle reproduit la part de points de chaque classe) ou seuils de l'ajustement. "
+               "**Sans calibrage** : classe d'argile par seuils (repères USDA ou calibrage ci-dessus), sans lien avec le BRGM.\n\n"
+               "**Pourquoi l'argile seule** : la carte BRGM est une susceptibilité géologique (1/50 000), pas un aléa climatique. Sur 30 547 points, ajouter la sécheresse n'améliore le kappa "
+               "que de 0,03 au mieux et son poids est négatif : elle ne se valide pas sur cette carte mais sur des sinistres.\n\n"
+               "**Aléa** : classe du SSWI de niveau : aucun (> −1), modéré (≤ −1), sévère (≤ −1,5), extrême (≤ −2) (classes de McKee et al., reprises par Vidal et al.). "
+               "Seul le SSWI de niveau a ces classes.\n\n"
+               "**Croisement** : minimum de la susceptibilité et de la classe d'aléa (hypothèse CatMap, sans référence : aucune sécheresse → 0 ; une faible susceptibilité plafonne le risque).\n\n"
+               "**Aggravants** : score = classe + 0,2 si pente forte + 0,3 si arbre à proximité (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0 ; "
+               "ex. classe 3 avec pente et arbre : 3,5.\n\n"
+               "**Validation** : blocs spatiaux de 1° (5 plis), kappa pondéré (échelle de Landis et Koch). **Limites** : transposition hors de France non validée ; croisement non validé sur sinistres. "
+               "Données brutes via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).\n\n"
+               + refs_themes(("Régression ordinale", ["ordinal"]), ("Accord entre classes", ["kappa"]), ("Validation spatiale", ["spatialcv"]), ("Classes d'aléa (SSWI)", ["sswi"]),
                              ("Arbres et pente", ["dgaln"])), wide=True, label_style="font-size:.875rem")
-    if pts is None or "classe" not in pts.columns:
-        st.caption("Aucun jeu de points : construisez-le avec le bloc « Jeu de points national » ou placez `data/drought/rga_points.json` dans le dépôt.")
-        if st.session_state.get("rga_pts") is None:
-            st.caption("Lecture du fichier du dépôt : " + why)
-        return
-    have_dr = [c for c in rga.drought_columns() if c in pts.columns and pts[c].notna().any()]
-    st.caption(f"Jeu de points : {len(pts)} points, dont {int(pts[have_dr].notna().any(axis=1).sum()) if have_dr else 0} avec la sécheresse ; réglages de la sécheresse du fichier : "
-               f"couches {cfg.get('depth')}, k = {cfg.get('k')} mois, percentile {cfg.get('pct')}, fenêtre {cfg.get('window')} mois, arbres sur {cfg.get('tree_radius_m')} m.")
-    if (depth, int(kk), float(pct), int(win)) != (cfg.get("depth"), cfg.get("k"), cfg.get("pct"), cfg.get("window")):
-        st.warning("Les réglages de sécheresse choisis plus haut diffèrent de ceux du fichier de points : l'ajustement utilise ceux du fichier ; l'application à vos points utilise vos colonnes, "
-                   "calculées avec vos réglages (écart possible).")
-    mode = _select_help("Modèle", "Calibré : ajusté sur la carte BRGM. Sans calibrage : règle simple argile × sécheresse modérée, sans lien avec le BRGM (voir la méthode).", ["fit", "nofit"],
-                        key="rg_mode", format_func=lambda k: "Calibré sur la carte du BRGM" if k == "fit" else "Sans calibrage BRGM")
-    c1, c2 = st.columns(2)
-    with c1:
-        idx = _select_help("Indice", "SWI relatif ou SSWI. Le SSWI, standardisé, est comparable entre climats : à privilégier hors de France.", list(dg.INDEXES), key="rg_idx",
-                           index=1, format_func=lambda k: dg.INDEXES[k])
-    with c2:
-        ind = _select_help("Façon d'étudier l'aléa", "Niveau, intensité cumulée ou variation (voir plus haut).", list(dg.INDICATORS), left=True, key="rg_ind",
-                           format_func=lambda k: dg.INDICATORS[k])
+    have_pts = pts is not None and "classe" in pts.columns
+    if not have_pts:
+        st.caption("Aucun jeu de points : calibrage BRGM indisponible (construisez-le avec « Jeu de points national » ou placez `data/drought/rga_points.json`). " + (why if st.session_state.get("rga_pts") is None else ""))
+    else:
+        st.caption(f"Jeu de points : {len(pts)} points ; arbres sur {cfg.get('tree_radius_m')} m.")
+    modes = list(rga.SUSC_MODES) if have_pts else ["nofit"]
+    mode = _select_help("Susceptibilité (argile)", "Calibrée : ajustée sur la carte BRGM, argile seule. Sans calibrage : classe d'argile par seuils, sans lien avec le BRGM (voir la méthode).", modes,
+                        key="rg_mode", format_func=lambda k: rga.SUSC_MODES[k])
     c3, c4 = st.columns(2)
     with c3:
-        aggr = _select_help("Facteurs aggravants (pente, arbre)", "Aucun ; ajout au niveau (+0,2 pente, +0,3 arbre, fixes) ; ou variables du modèle (voir la méthode).", list(rga.AGG_MODES), key="rg_agg",
-                            format_func=lambda k: rga.AGG_MODES[k])
-    with c4:
-        cut = _select_help("Seuils des classes", "Proportions des classes BRGM : le modèle reproduit la part de chaque classe. Seuils de l'ajustement : ceux de la régression.", list(rga.CUT_MODES),
-                           left=True, key="rg_cut", format_func=lambda k: rga.CUT_MODES[k])
-    with_dr = st.checkbox("Inclure la sécheresse dans le modèle (sinon argile seule)", value=True, key="rg_dr")
+        aggr = _select_help("Facteurs aggravants (pente, arbre)", "Aucun, ou ajout au score : +0,2 pente forte, +0,3 arbre à proximité (valeurs fixes, hypothèses CatMap).", ["none", "add"], key="rg_agg",
+                            format_func=lambda k: "Aucun" if k == "none" else "Ajout (+0,2 pente, +0,3 arbre)")
+    cut = "parts"
     if mode == "fit":
-        periods = tuple(T for T in rf.RETURN_PERIODS if dg.col(ind, idx, T) in have_dr) if with_dr else (0,)
-        if not periods:
-            st.caption("Aucune valeur de sécheresse pour cet indice et cette façon dans le jeu de points : lancez « Calculer la sécheresse par maille ».")
-        elif st.button("Ajuster le modèle sur le jeu de points", key="rg_go"):
+        with c4:
+            cut = _select_help("Seuils des classes", "Proportions des classes BRGM : le modèle reproduit la part de chaque classe. Seuils de l'ajustement : ceux de la régression.", list(rga.CUT_MODES), left=True,
+                               key="rg_cut", format_func=lambda k: rga.CUT_MODES[k])
+        if st.button("Ajuster la susceptibilité sur le jeu de points", key="rg_go"):
             with st.spinner("Ajustement et validation par blocs spatiaux…"):
-                reps = _rga_fit_all(pts, clay_src, ind, idx, with_dr, aggr, cut, float(sth), float(tsh), periods)
-            st.session_state["rga_reports"] = {"params": (clay_src, ind, idx, with_dr, aggr, cut, float(sth), float(tsh)), "reports": reps, "n": len(pts)}
-        got_r = st.session_state.get("rga_reports")
-        if got_r:
-            reps = got_r["reports"]
-            ok_t = [T for T, r in reps.items() if "erreur" not in r]
-            for T, r in reps.items():
-                if "erreur" in r:
-                    st.warning(f"RP {T} : {r['erreur']}" if T else r["erreur"])
-            if ok_t:
-                rows = []
-                for T in ok_t:
-                    r = reps[T]
-                    q = r["cv"] or r["in"]
-                    j = r["names"].index("sécheresse (sévérité)") if "sécheresse (sévérité)" in r["names"] else None
-                    rows.append({"période de retour": T or "sans sécheresse", "points": r["n"], "kappa (validation)": round(q["kappa"], 2), "kappa (apprentissage)": round(r["in"]["kappa"], 2),
-                                 "kappa argile seule": None if not r["cv_clay_only"] else round(r["cv_clay_only"]["kappa"], 2), "bonne classe (%)": round(100 * q["exact"]),
-                                 "± 1 classe (%)": round(100 * q["within1"]), "Spearman": round(q["spearman"], 2),
-                                 "poids sécheresse (standardisé)": None if j is None else round(float(r["model"]["beta"][j]), 2), "convergé": r["model"]["converge"]})
-                _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
                 try:
-                    import plotly.graph_objects as go
-                    if len(ok_t) > 1:
-                        fq = go.Figure()
-                        fq.add_trace(go.Scatter(x=[str(T) for T in ok_t], y=[(reps[T]["cv"] or reps[T]["in"])["kappa"] for T in ok_t], mode="lines+markers", name="avec sécheresse (validation)"))
-                        fq.add_trace(go.Scatter(x=[str(T) for T in ok_t], y=[(reps[T]["cv_clay_only"] or reps[T]["in"])["kappa"] for T in ok_t], mode="lines", name="argile seule", line=dict(dash="dash")))
-                        fq.update_layout(title="Accord avec la carte BRGM selon la période de retour (kappa pondéré)", xaxis_title="Période de retour (ans)", yaxis_title="kappa pondéré", height=320,
-                                         margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=-0.3))
-                        st.plotly_chart(fq, use_container_width=True, key="rg_fig_q")
-                except ImportError:
-                    pass
-                shown = st.selectbox("Période de retour affichée (courbe, matrice, analyse)", ok_t, key="rg_show", format_func=lambda T: str(T) if T else "sans sécheresse") if len(ok_t) > 1 else ok_t[0]
-                r = reps[shown]
+                    reps = {0: rga.fit_report(pts, clay_src, None, "niveau", "none", cut, float(sth), float(tsh))}
+                except ValueError as e:
+                    reps = {0: {"erreur": str(e)}}
+            st.session_state["rga_reports"] = {"params": (clay_src, "niveau", "sswi", False, "none", cut, float(sth), float(tsh)), "reports": reps, "n": len(pts)}
+        got_r = st.session_state.get("rga_reports")
+        if got_r and 0 in got_r["reports"]:
+            r = got_r["reports"][0]
+            if "erreur" in r:
+                st.warning(r["erreur"])
+            else:
+                q = r["cv"] or r["in"]
+                st.dataframe(pd.DataFrame([{"points": r["n"], "kappa (validation)": round(q["kappa"], 2), "kappa (apprentissage)": round(r["in"]["kappa"], 2),
+                                            "bonne classe (%)": round(100 * q["exact"]), "± 1 classe (%)": round(100 * q["within1"]), "Spearman": round(q["spearman"], 2),
+                                            "convergé": r["model"]["converge"]}]), hide_index=True, use_container_width=True)
                 st.markdown("**Analyse du calibrage**")
                 st.markdown("\n".join(f"- {v}" for v in r["verdict"]))
-                coefs = [{"variable": n, "poids standardisé": round(float(b), 3), "poids par unité": round(float(b / sd), 4)} for n, b, sd in zip(r["names"], r["model"]["beta"], r["model"]["sd"])]
+                coefs = [{"variable": n, "poids standardisé": round(float(b), 3), "poids par unité": round(float(b / sd_), 4)} for n, b, sd_ in zip(r["names"], r["model"]["beta"], r["model"]["sd"])]
                 _stretch(st.dataframe, pd.DataFrame(coefs), hide_index=True)
                 st.caption("Seuils de score : " + ", ".join(f"{c:.2f}" for c in r["model"]["cuts"]) + f" ({rga.CUT_MODES[r['model']['cut_mode']].lower()}).")
-                _rga_plots(r, shown)
+                _rga_plots(r, 0)
     else:
         st.caption("Sans calibrage : aucun ajustement ni graphique ; la règle est décrite dans l'infobulle « Méthode du risque RGA ».")
     got = st.session_state.get("sec_result")
@@ -5237,27 +5206,27 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
         out = res_.copy()
         sl = pd.to_numeric(out.get(dg.COLS["slope"]), errors="coerce").to_numpy(float) if dg.COLS["slope"] in out else np.full(len(out), np.nan)
         tr = pd.to_numeric(out.get(dg.COLS["tree"]), errors="coerce").to_numpy(float) if dg.COLS["tree"] in out else np.full(len(out), np.nan)
-        done_t, miss = [], []
         got_r = st.session_state.get("rga_reports")
+        rep = None if not got_r else got_r["reports"].get(0)
+        done_t, miss = [], []
+        if mode == "nofit":
+            thr_ = tuple(float(x) for x in thr)
+            out[dg.COLS["clay_cls"]] = [dg.clay_class(v, thr_) for v in rga.clay_values(out, clay_src, dg.COLS["clay_ol"], dg.COLS["clay_sg"])] if dg.COLS["clay_ol"] in out else np.nan
         for T in rps:
-            c = dg.col(ind, idx, T)
-            if mode == "nofit":
-                lc = dg.col("niveau", "sswi", T)
-                if lc not in out or dg.COLS["clay_cls"] not in out:
-                    miss.append(f"RP {T} : colonnes SSWI de niveau ou classe d'argile absentes")
-                    continue
-                cls = rga.nofit_class(pd.to_numeric(out[dg.COLS["clay_cls"]], errors="coerce").to_numpy(float), pd.to_numeric(out[lc], errors="coerce").to_numpy(float))
-                out[f"rga_classe_RP{T}"] = cls
-                out[f"rga_score_RP{T}"] = rga.add_bonus(cls, sl >= sth, tr >= tsh) if aggr == "add" else cls
-            else:
-                rep = None if not got_r else got_r["reports"].get(T if with_dr else 0)
-                if rep is None or "erreur" in rep:
-                    miss.append(f"RP {T} : pas d'ajustement (lancez « Ajuster le modèle »)")
-                    continue
-                if with_dr and c not in out:
-                    miss.append(f"RP {T} : colonne {c} absente de vos résultats")
-                    continue
-                out = rga.apply_to_points(out, rep, ind, T, aggr, clay_src, c if with_dr else None, float(sth), float(tsh), dg.COLS["tree"], dg.COLS["slope"], dg.COLS["clay_ol"], dg.COLS["clay_sg"])
+            lc = dg.col("niveau", "sswi", T)
+            if lc not in out:
+                miss.append(f"RP {T} : colonne {lc} absente (estimez le SSWI de niveau)")
+                continue
+            try:
+                r_ = rga.risk(out, mode, rep, clay_src, dg.COLS["clay_cls"], pd.to_numeric(out[lc], errors="coerce").to_numpy(float), aggr, sl, tr, float(sth), float(tsh),
+                              dg.COLS["clay_ol"], dg.COLS["clay_sg"])
+            except ValueError as e:
+                miss.append(str(e))
+                break
+            out["rga_susceptibilite_classe"] = r_["susceptibilite"]
+            out[f"rga_alea_classe_RP{T}"] = r_["alea"]
+            out[f"rga_classe_RP{T}"] = r_["classe"]
+            out[f"rga_score_RP{T}"] = r_["score"]
             done_t.append(T)
         st.session_state["rga_out"] = (name, out, done_t, miss)
     o = st.session_state.get("rga_out")
@@ -5356,18 +5325,23 @@ def _secheresse_map_block(name: str, res_: pd.DataFrame, lat_c: str, lon_c: str)
     ok = full[dg.STATUS] == "ok" if dg.STATUS in full else pd.Series(True, index=full.index)
     full = full[ok]
     rga_cols = [c for c in full.columns if c.startswith("rga_score_RP")]
-    kinds = ["Risque RGA (équivalent BRGM)", "Aléa sécheresse (niveau, intensité, variation)", "Argile", "Facteurs aggravants"]
+    kinds = ["Risque RGA (susceptibilité × aléa)", "Susceptibilité (classe BRGM équivalente)", "Aléa sécheresse (niveau, intensité, variation)", "Argile", "Facteurs aggravants"]
     kind = st.radio("Afficher", kinds, horizontal=True, key="sm_kind")
     popup = [c for c in (dg.COLS["clay"], dg.COLS["clay_cls"], dg.COLS["aggr"]) if c in full.columns] + rga_cols[:3]
     if kind == kinds[0]:
         if not rga_cols:
-            st.caption("Pas encore de classe RGA : dans « Risque RGA calibré sur la carte du BRGM », cliquez « Ajuster le modèle » puis « Appliquer le risque RGA à mes points ». "
+            st.caption("Pas encore de classe RGA : dans « Risque RGA : susceptibilité × aléa sécheresse », (ajustez la susceptibilité si elle est calibrée, puis) cliquez « Appliquer le risque RGA à mes points ». "
                        "Elle s'affichera ici par défaut, avec les couleurs de la carte d'exposition du BRGM.")
             return
         sel = st.selectbox("Période de retour", rga_cols, key="sm_rga", format_func=lambda c: "RP " + c.replace("rga_score_RP", "") + " ans")
         agg = "rga_classe_RP" + sel.replace("rga_score_RP", "")
         _results_map(full, lat_c, lon_c, sel, "class", f"sm_map_rga_{sel}_{len(full)}", "Risque RGA", [agg] + popup)
     elif kind == kinds[1]:
+        if "rga_susceptibilite_classe" not in full.columns:
+            st.caption("Pas encore de susceptibilité : cliquez « Appliquer le risque RGA à mes points ».")
+            return
+        _results_map(full, lat_c, lon_c, "rga_susceptibilite_classe", "class", f"sm_map_susc_{len(full)}", "Susceptibilité", ["rga_susceptibilite_classe"] + popup)
+    elif kind == kinds[2]:
         have = {(i, k, T): dg.col(k, i, T) for i in dg.INDEXES for k in dg.INDICATORS for T in rf.RETURN_PERIODS if dg.col(k, i, T) in full.columns}
         if not have:
             st.caption("Aucune colonne d'aléa dans le résultat : lancez l'estimation avec au moins un indice, une façon et une période de retour.")
@@ -5381,7 +5355,7 @@ def _secheresse_map_block(name: str, res_: pd.DataFrame, lat_c: str, lon_c: str)
         tmp = full.copy()
         tmp["_sev"] = rga.severity(ind, pd.to_numeric(tmp[c], errors="coerce"))
         _results_map(tmp, lat_c, lon_c, "_sev", "value", f"sm_map_{c}_{len(full)}", f"{dg.INDICATORS[ind].split(' (')[0]} · {idx.upper()} · {T} ans", [c] + popup, raw_col=c)
-    elif kind == kinds[2]:
+    elif kind == kinds[3]:
         c = dg.COLS["clay"]
         if c in full.columns:
             _results_map(full, lat_c, lon_c, c, "value", f"sm_map_clay_{len(full)}", "Argile 0–100 cm (%)", popup)
@@ -5464,13 +5438,21 @@ def _secheresse_section():
     st.caption(f"Seuils d'argile par défaut : {calib_origin}.")
     _natcal_block()
     _help_line("Facteurs aggravants : arbres et pente",
-               "Colonnes **1 (aggravant) / 0** ; `secheresse_aggravant` = arbre + pente forte (0, 1 ou 2). Elles ne modifient pas la classe d'argile : le croisement viendra "
-               "avec le calcul du risque. Hypothèses de CatMap (aucun poids publié trouvé).\n\n"
+               "Colonnes **1 (aggravant) / 0** ; `secheresse_aggravant` = arbre + pente forte (0, 1 ou 2). Elles ne modifient pas la susceptibilité ni l'aléa : elles s'ajoutent au "
+               "score du risque RGA (+0,2 pente, +0,3 arbre). Hypothèses de CatMap (aucun poids publié trouvé).\n\n"
                "**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H. DGALN (2004) : au moins 1 H du bâtiment pour un arbre "
                "isolé, 1,5 H pour une haie. Limites : H unique supposé ; arbre isolé et haie indiscernables.\n\n"
                "**Pente** : Copernicus GLO-30 (30 m, modèle de surface). Aucun seuil chiffré trouvé : 5° est une valeur de départ. Limite : 30 m ne résout pas l'échelle "
                "du bâtiment.\n\n"
                + refs_themes(("Arbres", ["dgaln", "worldcover"]), ("Pente", ["dgaln", "glo30"])), wide=True, label_style="font-size:.875rem")
+    _help_line("Végétation : données et résolution",
+               "**Base de données** : ESA WorldCover 2021 v200 (Zanaga et al., 2022), classe « arbres » (code 10), **résolution 10 m**, mondiale, issue de Sentinel-1 et Sentinel-2.\n\n"
+               "**Méthode** : part de pixels de 10 m classés « arbres » dans un disque de rayon k × H autour du point (15 m par défaut), soit environ 7 pixels : la part avance par pas d'environ "
+               "14 %. « Arbre à proximité » si cette part atteint le seuil (10 % = un pixel).\n\n"
+               "**Limites** : géocodage d'adresse (10 à 50 m) souvent plus grossier que le disque ; disque centré sur le point, pas sur la façade ; aucune hauteur, essence ni distinction arbre isolé / haie ; "
+               "la précision globale de WorldCover est d'environ 75 % : à contrôler par un échantillon sur photo aérienne. Une carte de hauteur de canopée à 1 m (Meta et WRI, catalogue communautaire "
+               "Earth Engine) existe mais n'est pas utilisée.\n\n"
+               + refs_themes(("Occupation du sol", ["worldcover"]), ("Règle de distance", ["dgaln"])), wide=True, label_style="font-size:.875rem")
     f1, f2, f3, f4 = st.columns(4)
     th = f1.number_input("Hauteur d'arbre adulte (m)", min_value=3.0, max_value=40.0, value=dg.TREE_H_DEFAULT, step=1.0, key="sc_h")
     with f2:
@@ -5656,8 +5638,8 @@ def _scenario_drought(d0, d1, per) -> None:
                "l'onglet Sécheresse ; bornée à 10 000 ans.\n\n"
                "**Hypothèses** : la série annuelle (12 mois) sert de référence pour une période de n mois ; une période très différente de 12 mois pour l'intensité donne une période de retour "
                "peu comparable ; maxima annuels indépendants et stationnaires.\n\n"
-               "**Classe RGA observée** : modèle ordinal calibré sur la carte du BRGM (section « Risque RGA » de l'onglet Sécheresse), appliqué à la valeur observée avec le modèle de la période "
-               "de retour standard la plus proche (hypothèse CatMap). **Limites** : réanalyse ≈ 11 km, pas de taux de dommage pour la sécheresse.\n\n"
+               "**Risque RGA observé** : susceptibilité (argile, calibrée ou non sur le BRGM) × aléa (classe du SSWI de niveau observé : modéré ≤ −1, sévère ≤ −1,5, extrême ≤ −2, McKee et al.), "
+               "minimum des deux (hypothèse CatMap), puis +0,2 pente et +0,3 arbre. **Limites** : réanalyse ≈ 11 km, pas de taux de dommage pour la sécheresse.\n\n"
                "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
                + refs_themes(("Données", ["era5land"]), ("SWI et SSWI", ["sswi"]), ("Niveau", ["catnat"]), ("Intensité cumulée", ["sech_usage"]), ("Variation", ["corti"]),
                              ("Périodes de retour", ["gev"]), ("Modèle ordinal", ["ordinal"])), wide=True, label_style="font-size:.875rem")
@@ -5739,20 +5721,25 @@ def _scenario_drought(d0, d1, per) -> None:
         ct = scn.country_ranking(pd.to_numeric(good[rc], errors="coerce").to_numpy(float), good["pays"].to_numpy())
         _help_line("Pays les plus touchés (score de gravité)", scn.RANKING_HELP + "\n\n" + refs_themes(("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
         _stretch(st.dataframe, ct.head(20), hide_index=True)
-    # classe RGA observée (si un modèle a été ajusté dans l'onglet Sécheresse)
-    got_r = st.session_state.get("rga_reports")
+    # risque RGA observé : susceptibilité (argile) × aléa (classe du SSWI de niveau observé) + aggravants
     full = res_.copy()
-    if got_r and r["per"] == "Mon portefeuille" or got_r and dg.COLS["clay_ol"] in full.columns:
-        full, msg = sdr.rga_by_nearest(full, got_r["reports"], got_r["params"], ind, idx, got_r["params"][4])
+    if (ind, idx) == ("niveau", "sswi") and dg.COLS["clay_ol"] in full.columns:
+        got_r = st.session_state.get("rga_reports")
+        sm_, ag_ = st.columns(2)
+        smode = sm_.selectbox("Susceptibilité (argile)", list(rga.SUSC_MODES), key="sdr_smode", format_func=lambda k: rga.SUSC_MODES[k])
+        agg = ag_.selectbox("Facteurs aggravants (pente, arbre)", ["none", "add"], key="sdr_agg", format_func=lambda k: "Aucun" if k == "none" else "Ajout (+0,2 pente, +0,3 arbre)")
+        rep_ = None if not got_r else got_r["reports"].get(0)
+        src_ = got_r["params"][0] if got_r else "ol"
+        full, msg = sdr.rga_observed(full, smode, rep_, src_, agg, dg.SLOPE_DEG_DEFAULT, dg.TREE_MIN_SHARE, ind, idx)
         if msg:
-            st.caption("Classe RGA non calculée : " + msg)
+            st.caption("Risque RGA non calculé : " + msg + (" (onglet Risques climatiques → Sécheresse)." if smode == "fit" else ""))
     else:
-        st.caption("Classe RGA observée : ajustez d'abord le modèle dans l'onglet Risques climatiques → Sécheresse (« Ajuster le modèle »).")
+        st.caption("Risque RGA observé : disponible avec le SSWI de niveau (classes d'aléa), sur les mailles du périmètre ou un portefeuille avec argile.")
     st.markdown("**Carte**")
     full = full[ok.to_numpy()]
     kinds = ["Période de retour", "Valeur de l'indicateur"] + (["Classe RGA observée (couleurs BRGM)"] if "scenario_rga_score" in full and full["scenario_rga_score"].notna().any() else [])
     kind = st.radio("Afficher", kinds, horizontal=True, key="sdr_kind")
-    popup = [c for c in (rc, vc, "scenario_rga_classe", "pays") if c in full.columns]
+    popup = [c for c in (rc, vc, "scenario_rga_susceptibilite", "scenario_rga_alea", "scenario_rga_classe", "pays") if c in full.columns]
     lat_c, lon_c = r["lat"], r["lon"]
     if kind == kinds[0]:
         tmp = full.copy()
@@ -5763,7 +5750,7 @@ def _scenario_drought(d0, d1, per) -> None:
         tmp["_sev"] = rga.severity(ind, pd.to_numeric(tmp[vc], errors="coerce"))
         _results_map(tmp, lat_c, lon_c, "_sev", "value", f"sdr_map_val_{len(full)}", dg.INDICATORS[ind].split(" (")[0], popup, raw_col=vc)
     else:
-        _results_map(full, lat_c, lon_c, "scenario_rga_score", "class", f"sdr_map_rga_{len(full)}", "Risque RGA observé", popup)
+        _results_map(full, lat_c, lon_c, "scenario_rga_score", "class", f"sdr_map_rga_{len(full)}", "Risque RGA observé (susceptibilité × aléa)", popup)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(full), "catmap_scenario_secheresse.csv", "text/csv", key="sdr_dl")
 
 
