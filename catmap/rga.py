@@ -1,6 +1,6 @@
 """Risque RGA (retrait-gonflement des argiles) : ajustement d'un score ordinal sur la carte d'exposition du BRGM, puis application à n'importe quel point du monde.
 
-Données brutes : ``data/rga_points.json`` (un point par ligne : argile OpenLandMap et SoilGrids, part d'arbres, pente, classe BRGM 0 à 3, niveaux de sécheresse par indice,
+Données brutes : ``data/drought/rga_points.json`` (un point par ligne : argile OpenLandMap et SoilGrids, part d'arbres, pente, classe BRGM 0 à 3, niveaux de sécheresse par indice,
 indicateur et période de retour). Rien n'est enregistré du modèle : il est réajusté (en quelques secondes) selon les choix de l'utilisateur.
 
 Modèle : régression logistique ordinale (odds proportionnels) P(classe ≤ j) = σ(θj − Xβ), X = argile (%), sévérité de la sécheresse pour la période de retour choisie,
@@ -22,7 +22,8 @@ import pandas as pd
 
 from . import drought as dg
 
-POINTS_FILE = Path(__file__).resolve().parent.parent / "data" / "rga_points.json"
+POINTS_FILE = Path(__file__).resolve().parent.parent / "data" / "drought" / "rga_points.json"
+POINTS_LEGACY = Path(__file__).resolve().parent.parent / "data" / "rga_points.json"      # ancien emplacement
 NCLS = 4
 BONUS = {"pente": 0.2, "arbre": 0.3}
 DROUGHT_LEVEL_MODERATE = -1.0                     # SSWI ≤ −1 : sécheresse modérée (McKee et al., 1993 ; Vidal et al., 2010)
@@ -73,9 +74,14 @@ def load_points_bytes(raw: bytes, name: str = "") -> tuple[pd.DataFrame, dict]:
     return df, obj.get("config", {})
 
 
-def load_points(path: Path = POINTS_FILE) -> tuple[Optional[pd.DataFrame], dict]:
+def points_path() -> Path:
+    """Fichier de points existant (data/drought/ d'abord, puis l'ancien emplacement) ; à défaut, le nouvel emplacement."""
+    return POINTS_FILE if POINTS_FILE.exists() or not POINTS_LEGACY.exists() else POINTS_LEGACY
+
+
+def load_points(path: Optional[Path] = None) -> tuple[Optional[pd.DataFrame], dict]:
     try:
-        return load_points_bytes(Path(path).read_bytes())
+        return load_points_bytes(Path(path or points_path()).read_bytes())
     except (OSError, ValueError, KeyError):
         return None, {}
 
