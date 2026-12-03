@@ -7,7 +7,9 @@ Modèle : régression logistique ordinale (odds proportionnels) P(classe ≤ j) 
 et (option) pente forte / arbre à proximité. Seuils : ceux de l'ajustement, ou ceux qui reproduisent les parts de chaque classe BRGM (« typologie »).
 Validation : blocs spatiaux de 1° (5 plis) pour éviter qu'un point voisin d'un point d'apprentissage gonfle la qualité.
 Option « ajout » : le score vaut classe + 0,2 (pente forte) + 0,3 (arbre) si la classe est > 0 ; classe 0 reste 0. Valeurs fixes (hypothèses CatMap).
-Option « sans calibrage BRGM » : classe d'argile (repères USDA) conservée seulement si le SSWI de niveau atteint la sécheresse modérée (≤ −1, McKee et al. 1993), sinon 0.
+Option « sans calibrage BRGM » : la susceptibilité est la classe d'argile par seuils (repères USDA ou calibrage).
+Nomenclature : SUSCEPTIBILITÉ (argile, calée ou non sur le BRGM) × ALÉA (sécheresse : SSWI de niveau, classes modérée −1, sévère −1,5, extrême −2) = RISQUE RGA (minimum des deux),
+puis facteurs aggravants (pente, arbre) en ajout. La susceptibilité est ajustée sur l'argile seule : la sécheresse ne se valide pas sur une carte de géologie.
 
 NON testé en réel (réseau bloqué) : testé sur données synthétiques.
 """
@@ -30,6 +32,9 @@ DROUGHT_LEVEL_MODERATE = -1.0                     # SSWI ≤ −1 : sécheresse 
 POINT_COLS = ["lat", "lon", "clay_ol", "clay_sg", "tree", "slope", "classe", "cell"]
 CFG = {"depth": "deep", "k": 3, "pct": 20.0, "window": 12, "tree_radius_m": 15.0, "reference": "1951-2025"}
 AGG_MODES = {"none": "Aucun", "add": "Ajout au niveau (+0,2 pente, +0,3 arbre)", "fit": "Dans l'ajustement (variables du modèle)"}
+ALEA_THR = (-1.0, -1.5, -2.0)                     # SSWI de niveau : modérée, sévère, extrême (classes de McKee et al., 1993)
+ALEA_LABELS = {0: "aucun", 1: "modéré", 2: "sévère", 3: "extrême"}
+SUSC_MODES = {"fit": "Calibrée sur la carte du BRGM", "nofit": "Sans calibrage BRGM (seuils d'argile)"}
 CUT_MODES = {"parts": "Proportions des classes BRGM", "fit": "Seuils de l'ajustement"}
 
 
@@ -253,6 +258,42 @@ def nofit_class(clay_cls: np.ndarray, sswi_level: np.ndarray) -> np.ndarray:
     """Sans calibrage BRGM : classe d'argile conservée seulement si le SSWI de niveau (période de retour choisie) atteint la sécheresse modérée (≤ −1), sinon 0."""
     c, v = np.asarray(clay_cls, float), np.asarray(sswi_level, float)
     return np.where(np.isfinite(c) & np.isfinite(v), np.where(v <= DROUGHT_LEVEL_MODERATE, c, 0.0), np.nan)
+
+
+def alea_class(sswi_level) -> np.ndarray:
+    """Classe d'aléa sécheresse (0 à 3) du SSWI de niveau : > −1 aucun ; ≤ −1 modéré ; ≤ −1,5 sévère ; ≤ −2 extrême."""
+    v = np.asarray(sswi_level, float)
+    c = (v <= ALEA_THR[0]).astype(float) + (v <= ALEA_THR[1]) + (v <= ALEA_THR[2])
+    return np.where(np.isfinite(v), c, np.nan)
+
+
+def susceptibility(df: pd.DataFrame, mode: str, rep: Optional[dict], src: str, clay_cls_col: Optional[str], ol: str = "clay_ol", sg: str = "clay_sg") -> np.ndarray:
+    """Classe de susceptibilité (0 à 3) : « fit » = modèle ordinal sur l'argile seule, calé sur la carte du BRGM (``rep`` = rapport d'ajustement sans sécheresse) ;
+    « nofit » = classe d'argile par seuils (colonne ``clay_cls_col``)."""
+    if mode == "fit":
+        if rep is None or "erreur" in rep:
+            raise ValueError("pas d'ajustement de la susceptibilité : lancez « Ajuster la susceptibilité ».")
+        X, _ = design(df, src, None, "niveau", False, 5.0, 0.1, ol=ol, sg=sg)
+        return predict_class(rep["model"], X)[0]
+    if not clay_cls_col or clay_cls_col not in df:
+        raise ValueError("classe d'argile absente : calculez d'abord les caractéristiques du terrain.")
+    return pd.to_numeric(df[clay_cls_col], errors="coerce").to_numpy(float)
+
+
+def cross(susc, alea) -> np.ndarray:
+    """Croisement susceptibilité × aléa : le plus faible des deux maillons (aucune sécheresse → 0 ; une susceptibilité faible plafonne le risque). Hypothèse CatMap."""
+    s, a = np.asarray(susc, float), np.asarray(alea, float)
+    return np.where(np.isfinite(s) & np.isfinite(a), np.minimum(s, a), np.nan)
+
+
+def risk(df: pd.DataFrame, mode: str, rep: Optional[dict], src: str, clay_cls_col: Optional[str], level, aggr: str, slope, tree, slope_thr: float, tree_share: float,
+         ol: str = "clay_ol", sg: str = "clay_sg") -> dict:
+    """Susceptibilité, aléa, risque croisé et score avec aggravants (pente, arbre) ; ``level`` : SSWI de niveau (période de retour choisie ou valeur observée)."""
+    su = susceptibility(df, mode, rep, src, clay_cls_col, ol, sg)
+    al = alea_class(level)
+    cl = cross(su, al)
+    sc = add_bonus(cl, np.asarray(slope, float) >= slope_thr, np.asarray(tree, float) >= tree_share) if aggr == "add" else cl
+    return {"susceptibilite": su, "alea": al, "classe": cl, "score": sc}
 
 
 # ───────────────────────────── qualité ─────────────────────────────
