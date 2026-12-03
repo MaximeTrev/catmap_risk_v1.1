@@ -14,6 +14,7 @@ contient que l'interface. Points clés par rapport à la v1 :
 from __future__ import annotations
 
 import html
+import math
 import json
 import io
 import logging
@@ -4949,7 +4950,7 @@ def _grele_damage(res):
 
 
 def _natcal_block():
-    """Jeu de points national (argile, arbre, pente, classe BRGM, sécheresse par maille) : à construire une fois, puis à placer dans le dépôt (data/rga_points.json)."""
+    """Jeu de points national (argile, arbre, pente, classe BRGM, sécheresse par maille) : à construire une fois, puis à placer dans le dépôt (data/drought/rga_points.json)."""
     import time
     with st.expander("Jeu de points national pour le calibrage (à faire une fois)"):
         _help_line("Principe et limites",
@@ -5059,7 +5060,7 @@ def _natcal_block():
         if pts_ is None:
             return
         st.download_button("Télécharger le jeu de points (rga_points.json)", rga.save_points_bytes(pts_), "rga_points.json", "application/json", key="sc_natcal_pdl")
-        st.caption("Placez ce fichier dans `data/` du dépôt GitHub (data/rga_points.json, plusieurs Mo) puis « Reboot app ». Il est relu à chaque ajustement du risque RGA.")
+        st.caption("Placez ce fichier dans le dossier `data/drought/` du dépôt GitHub (data/drought/rga_points.json, plusieurs Mo) puis « Reboot app ». Il est relu à chaque ajustement du risque RGA.")
         cal = st.session_state.get("sc_natcal_res") or dg.build_calibration(pts_["clay_ol"].to_numpy(float), pts_["clay_sg"].to_numpy(float), pts_["classe"].to_numpy(float),
                                                                             pd.Timestamp.now().strftime("%Y-%m-%d"))
         labs = {"ol": "OpenLandMap", "sg": "SoilGrids", "mean": "Moyenne des deux"}
@@ -5070,7 +5071,7 @@ def _natcal_block():
             st.warning("Moins de 100 points avec une classe BRGM : table peu fiable.")
         st.download_button("Télécharger les seuils d'argile (clay_calibration.json)", json.dumps(cal, ensure_ascii=False, indent=1).encode("utf-8"), "clay_calibration.json",
                            "application/json", key="sc_natcal_dl")
-        st.caption("Seuils d'argile : `data/clay_calibration.json`, lu au démarrage pour les seuils par défaut.")
+        st.caption("Seuils d'argile : `data/drought/clay_calibration.json`, lu au démarrage pour les seuils par défaut.")
 
 
 @st.cache_data(show_spinner=False)
@@ -5134,13 +5135,13 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
     pts = st.session_state.get("rga_pts")
     cfg = dict(rga.CFG)
     if pts is None:
-        f_ = rga.POINTS_FILE
+        f_ = rga.points_path()
         pts, cfg = _rga_file_points(f_.stat().st_mtime if f_.exists() else 0.0)
     _help_line("Méthode du risque RGA",
                "**Principe** : pour chaque période de retour, un score ordinal (régression logistique ordinale) relie l'argile (%) et la sévérité de la sécheresse (niveau, intensité ou "
                "variation) à la classe d'exposition de la carte BRGM (0 nulle, 1 faible, 2 moyenne, 3 forte). Les trois seuils de score définissent les 4 classes : le résultat a "
                "donc **la typologie et le nombre de classes du BRGM, partout dans le monde**. Le modèle est réajusté à chaque fois sur **tout** le jeu de points national "
-               "(`data/rga_points.json`) : 500 points, il s'ajuste sur 500 ; 30 000, sur 30 000.\n\n"
+               "(`data/drought/rga_points.json`) : 500 points, il s'ajuste sur 500 ; 30 000, sur 30 000.\n\n"
                "**Seuils** : « proportions des classes BRGM » (le modèle reproduit la part de points de chaque classe) ou seuils de l'ajustement.\n\n"
                "**Facteurs aggravants** : *ajout* : score = classe + 0,2 si pente forte + 0,3 si arbre à proximité (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0 ; "
                "ex. classe 3 avec pente et arbre : 3,5. *Dans l'ajustement* : pente et arbre deviennent des variables du modèle, sans ajout. Seuils d'arbre et de pente : ceux "
@@ -5153,7 +5154,7 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
                + refs_themes(("Régression ordinale", ["ordinal"]), ("Accord entre classes", ["kappa"]), ("Validation spatiale", ["spatialcv"]), ("Sécheresse modérée", ["sswi"]),
                              ("Arbres et pente", ["dgaln"])), wide=True, label_style="font-size:.875rem")
     if pts is None or "classe" not in pts.columns:
-        st.caption("Aucun jeu de points : construisez-le avec le bloc « Jeu de points national » ou placez `data/rga_points.json` dans le dépôt.")
+        st.caption("Aucun jeu de points : construisez-le avec le bloc « Jeu de points national » ou placez `data/drought/rga_points.json` dans le dépôt.")
         return
     have_dr = [c for c in rga.drought_columns() if c in pts.columns and pts[c].notna().any()]
     st.caption(f"Jeu de points : {len(pts)} points, dont {int(pts[have_dr].notna().any(axis=1).sum()) if have_dr else 0} avec la sécheresse ; réglages de la sécheresse du fichier : "
@@ -5225,7 +5226,7 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
                 _rga_plots(r, shown)
     else:
         st.caption("Sans calibrage : aucun ajustement ni graphique ; la règle est décrite dans l'infobulle « Méthode du risque RGA ».")
-    got = st.session_state.get("sc_result")
+    got = st.session_state.get("sec_result")
     if not got or got[0] != name:
         return
     _, res_, _, _, _ = got
@@ -5267,7 +5268,7 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
 
 
 def _clay_calib_note() -> str:
-    """Phrase d'infobulle : accord de chaque jeu d'argile avec la carte BRGM, lu dans data/clay_calibration.json (vide s'il n'existe pas)."""
+    """Phrase d'infobulle : accord de chaque jeu d'argile avec la carte BRGM, lu dans data/drought/clay_calibration.json (vide s'il n'existe pas)."""
     cal = dg.load_calibration()
     srcs = (cal or {}).get("sources") or {}
     parts = []
@@ -5280,6 +5281,115 @@ def _clay_calib_note() -> str:
     return (f"\n\n**Accord avec la carte BRGM** ({cal.get('n')} points tirés en France, calibrage du {cal.get('date', '')}) : " + " ; ".join(parts) +
             ". Plus Spearman et AUC (classe moyenne ou forte contre nulle ou faible) sont proches de 1, mieux le jeu suit la carte. Le lien reste faible : l'argile seule distingue mal "
             "les classes nulle et faible (médianes d'argile voisines), car la carte BRGM décrit surtout la géologie. Ce chiffre vaut pour la France.")
+
+
+BRGM_COLORS = {0: "#bdbdbd", 1: "#ffffb5", 2: "#fd8f3c", 3: "#990000"}     # faible / moyen / fort : couleurs de la carte d'exposition (Géorisques) ; nulle : gris
+BRGM_NAMES = {0: "Nulle", 1: "Faible", 2: "Moyenne", 3: "Forte"}
+MAP_MAX_POINTS = 3000
+
+
+def _ramp(t: float) -> str:
+    """Dégradé jaune → orange → rouge sombre pour t de 0 à 1."""
+    stops = [(0.0, (255, 255, 204)), (0.5, (253, 141, 60)), (1.0, (128, 0, 38))]
+    t = min(max(float(t), 0.0), 1.0)
+    for (a, ca), (b, cb) in zip(stops, stops[1:]):
+        if t <= b:
+            u = (t - a) / (b - a)
+            return "#%02x%02x%02x" % tuple(int(round(x + (y - x) * u)) for x, y in zip(ca, cb))
+    return "#800026"
+
+
+def _results_map(d: pd.DataFrame, lat_c: str, lon_c: str, col: str, kind: str, key: str, label: str, popup_cols: list, raw_col: str | None = None) -> None:
+    """Carte des points colorés par une colonne : classes de type BRGM (``kind`` = "class") ou dégradé continu (``kind`` = "value", min-max des valeurs affichées)."""
+    import folium
+    from folium.plugins import Fullscreen
+    from streamlit_folium import st_folium
+    d = d.copy()
+    d["_v"] = pd.to_numeric(d[col], errors="coerce")
+    d[lat_c] = pd.to_numeric(d[lat_c], errors="coerce")
+    d[lon_c] = pd.to_numeric(d[lon_c], errors="coerce")
+    d = d.dropna(subset=["_v", lat_c, lon_c])
+    if d.empty:
+        st.caption("Aucun point avec une valeur à afficher.")
+        return
+    if len(d) > MAP_MAX_POINTS:
+        st.warning(f"Carte limitée à {MAP_MAX_POINTS} points sur {len(d)} (tirage régulier).")
+        d = d.iloc[np.linspace(0, len(d) - 1, MAP_MAX_POINTS).astype(int)]
+    m = folium.Map(location=[float(d[lat_c].mean()), float(d[lon_c].mean())], zoom_start=5, control_scale=True, tiles=None)
+    _add_basemaps(m)
+    Fullscreen().add_to(m)
+    if len(d) > 1:
+        m.fit_bounds([[float(d[lat_c].min()), float(d[lon_c].min())], [float(d[lat_c].max()), float(d[lon_c].max())]])
+    lo, hi = float(d["_v"].min()), float(d["_v"].max())
+    for _, r in d.iterrows():
+        v = float(r["_v"])
+        if kind == "class":
+            c = int(min(max(math.floor(v + 1e-9), 0), 3))
+            color, txt = BRGM_COLORS[c], f"{BRGM_NAMES[c]} (score {v:.2f})"
+        else:
+            color = _ramp(0.5 if hi == lo else (v - lo) / (hi - lo))
+            txt = f"{(float(r[raw_col]) if raw_col else v):.3g}"
+        rows = "".join(f"<br>{html.escape(str(pc))} : {html.escape(str(r[pc]))}" for pc in popup_cols if pc in r.index)
+        folium.CircleMarker([float(r[lat_c]), float(r[lon_c])], radius=7, color="#333", weight=0.7, fill=True, fill_color=color, fill_opacity=0.9,
+                            popup=folium.Popup(f"<b>{html.escape(label)}</b> : {txt}{rows}", max_width=300), tooltip=txt).add_to(m)
+    if kind == "class":
+        st.markdown(" &nbsp; ".join(f"<span style='color:#000'><span style='display:inline-block;width:12px;height:12px;border:1px solid #333;background:{BRGM_COLORS[c]};"
+                                    f"margin-right:4px'></span>{BRGM_NAMES[c]}</span>" for c in range(4)), unsafe_allow_html=True)
+    else:
+        st.markdown(f"<span style='color:#000'>{html.escape(label)} : <span style='display:inline-block;width:120px;height:10px;vertical-align:middle;"
+                    f"background:linear-gradient(90deg,{_ramp(0)},{_ramp(0.5)},{_ramp(1)});border:1px solid #333'></span> "
+                    f"{'moins' if raw_col is None else 'moins sévère'} → {'plus' if raw_col is None else 'plus sévère'} ({lo:.3g} à {hi:.3g})</span>", unsafe_allow_html=True)
+    try:
+        st_folium(m, height=560, returned_objects=[], key=key, use_container_width=True)
+    except TypeError:
+        st_folium(m, height=560, width=1400, returned_objects=[], key=key)
+
+
+def _secheresse_map_block(name: str, res_: pd.DataFrame, lat_c: str, lon_c: str) -> None:
+    """Carte des résultats : classe RGA équivalente BRGM par défaut (si calculée), sinon aléa sécheresse (niveau, intensité, variation × période de retour), argile, aggravants."""
+    st.markdown("**Carte des résultats**")
+    ro = st.session_state.get("rga_out")
+    full = ro[1] if ro and ro[0] == name else res_
+    ok = full[dg.STATUS] == "ok" if dg.STATUS in full else pd.Series(True, index=full.index)
+    full = full[ok]
+    rga_cols = [c for c in full.columns if c.startswith("rga_score_RP")]
+    kinds = ["Risque RGA (équivalent BRGM)", "Aléa sécheresse (niveau, intensité, variation)", "Argile", "Facteurs aggravants"]
+    kind = st.radio("Afficher", kinds, horizontal=True, key="sm_kind")
+    popup = [c for c in (dg.COLS["clay"], dg.COLS["clay_cls"], dg.COLS["aggr"]) if c in full.columns] + rga_cols[:3]
+    if kind == kinds[0]:
+        if not rga_cols:
+            st.caption("Pas encore de classe RGA : dans « Risque RGA calibré sur la carte du BRGM », cliquez « Ajuster le modèle » puis « Appliquer le risque RGA à mes points ». "
+                       "Elle s'affichera ici par défaut, avec les couleurs de la carte d'exposition du BRGM.")
+            return
+        sel = st.selectbox("Période de retour", rga_cols, key="sm_rga", format_func=lambda c: "RP " + c.replace("rga_score_RP", "") + " ans")
+        agg = "rga_classe_RP" + sel.replace("rga_score_RP", "")
+        _results_map(full, lat_c, lon_c, sel, "class", f"sm_map_rga_{sel}_{len(full)}", "Risque RGA", [agg] + popup)
+    elif kind == kinds[1]:
+        have = {(i, k, T): dg.col(k, i, T) for i in dg.INDEXES for k in dg.INDICATORS for T in rf.RETURN_PERIODS if dg.col(k, i, T) in full.columns}
+        if not have:
+            st.caption("Aucune colonne d'aléa dans le résultat : lancez l'estimation avec au moins un indice, une façon et une période de retour.")
+            return
+        c1, c2, c3 = st.columns(3)
+        idx = c1.selectbox("Indice", sorted({i for i, _, _ in have}), key="sm_idx", format_func=lambda k: dg.INDEXES[k])
+        ind = c2.selectbox("Façon", sorted({k for i, k, _ in have if i == idx}), key="sm_ind", format_func=lambda k: dg.INDICATORS[k])
+        rps_ = sorted(T for i, k, T in have if i == idx and k == ind)
+        T = c3.selectbox("Période de retour (ans)", rps_, key="sm_rp")
+        c = have[(idx, ind, T)]
+        tmp = full.copy()
+        tmp["_sev"] = rga.severity(ind, pd.to_numeric(tmp[c], errors="coerce"))
+        _results_map(tmp, lat_c, lon_c, "_sev", "value", f"sm_map_{c}_{len(full)}", f"{dg.INDICATORS[ind].split(' (')[0]} · {idx.upper()} · {T} ans", [c] + popup, raw_col=c)
+    elif kind == kinds[2]:
+        c = dg.COLS["clay"]
+        if c in full.columns:
+            _results_map(full, lat_c, lon_c, c, "value", f"sm_map_clay_{len(full)}", "Argile 0–100 cm (%)", popup)
+        else:
+            st.caption("Colonne d'argile absente du résultat.")
+    else:
+        c = dg.COLS["aggr"]
+        if c in full.columns:
+            _results_map(full, lat_c, lon_c, c, "value", f"sm_map_aggr_{len(full)}", "Facteurs aggravants (0 à 2)", popup)
+        else:
+            st.caption("Colonne des facteurs aggravants absente du résultat.")
 
 
 def _secheresse_section():
@@ -5374,7 +5484,7 @@ def _secheresse_section():
             with st.spinner("Lecture des séries d'humidité du sol et des couches argile, arbres, pente…"):
                 res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
                                           float(th), float(tfac), float(tsh), float(sth), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
-            st.session_state["sc_result"] = (name, res_, summ_, lat_c, lon_c)
+            st.session_state["sec_result"] = (name, res_, summ_, lat_c, lon_c)
         except (dg.TileError, ValueError) as e:
             st.error(f"Sécheresse : {e}")
         bar.empty()
@@ -5385,7 +5495,7 @@ def _secheresse_section():
     if st.session_state.get("sc_diag_rows"):
         _stretch(st.dataframe, pd.DataFrame(st.session_state["sc_diag_rows"]), hide_index=True)
     _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth)
-    got = st.session_state.get("sc_result")
+    got = st.session_state.get("sec_result")
     if not got or got[0] != name:
         return
     _, res_, summ_, lc_, lo_ = got
@@ -5400,6 +5510,7 @@ def _secheresse_section():
     new_cols = [c for c in res_.columns if c.startswith(dg.RISK + "_")]
     _cross_table(res_, new_cols, res_[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_secheresse.csv", "text/csv", key="sc_dl")
+    _secheresse_map_block(name, res_, lc_, lo_)
     st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
 
@@ -5466,8 +5577,8 @@ def _scenario_section():
     st.markdown("Choisissez un type d'événement, **une période et un périmètre** (pays ou boîte). La période de retour de l'événement est lue **sur la période choisie seulement**.")
     kind = st.selectbox("Type d'événement", ["Inondation", "Tempête", "Ouragan", "Sécheresse"], key="scn_kind")
     c1, c2 = st.columns(2)
-    d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
-    d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
+    d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
+    d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
     per = _scenario_perimeter("scn_")
     if kind != "Inondation":
         st.caption(f"Scénario « {kind} » : période et périmètre sont pris en compte ; le calcul de l'aléa de ce type est l'étape suivante (voir le plan).")
@@ -5552,6 +5663,120 @@ def _scenario_flood_dashboard(r: dict) -> None:
     st.download_button("Télécharger la répartition (CSV)", _csv_bytes(r["h"]), "scenario_repartition.csv", "text/csv", key="scn_dl_h")
 
 
+def _scenario_damage_block(name: str, res_: pd.DataFrame, hz: tuple) -> None:
+    """Dommages de l'événement : taux(hauteur d'eau) × valeur exposée, mêmes courbes JRC / Hazus que l'onglet Débordement. Un point est touché par l'un ou l'autre mécanisme : la perte
+    « retenue » est le maximum des deux (pas de double comptage)."""
+    depth_cols = {}
+    if "stag" in hz and scf.COLS["s_h"] in res_.columns:
+        depth_cols["stagnation"] = scf.COLS["s_h"]
+    if "deb" in hz and scf.COLS["d_h"] in res_.columns:
+        depth_cols["debordement"] = scf.COLS["d_h"]
+    if not depth_cols:
+        return
+    st.markdown("**Dommages de l'événement**")
+    _help_line("Méthode des dommages",
+               "Perte = taux de dommage(hauteur d'eau) × valeur exposée, avec les courbes **JRC** (Huizinga et al., 2017, par continent) ou **FEMA Hazus** (riveraines, États-Unis), comme dans "
+               "l'onglet Débordement. La hauteur est la hauteur **maximale** de l'événement (stagnation ou débordement). Un point peut être touché par les deux mécanismes : la perte "
+               "retenue est le **maximum** des deux (hypothèse CatMap contre le double comptage). Un seul événement : pas de perte annuelle moyenne.\n\n"
+               "**Limites** : les courbes de dommage sont des moyennes continentales ou américaines ; la hauteur est celle du terrain, sans plancher ni protection locale ; valeur exposée "
+               "à fournir.\n\n" + refs_md("jrc_damage", "hazus"), wide=True, label_style="font-size:.875rem")
+    base = res_.reset_index(drop=True)
+    base_cols = list(base.columns)
+    method = st.radio("Approche", ["JRC – courbes mondiales par continent (Huizinga et al. 2017)", "FEMA Hazus – fonctions riverines (États-Unis)"], key="sd_method")
+    is_jrc = method.startswith("JRC")
+    with st.expander("Fichier JRC (courbes et valeurs de remplacement par pays)", expanded=is_jrc):
+        jrc = _fh_damage_jrc_ui()
+    hzd = None if is_jrc else _fh_damage_hazus_ui()
+    c1, c2, c3 = st.columns(3)
+    cls_main = list(dmg.CLASSES) if is_jrc else ["industrial", "commercial", "residential"]
+    default_cls = c1.selectbox("Type d'actif par défaut", cls_main, key="sd_cls", index=cls_main.index("commercial"), format_func=lambda k: dmg.CLASS_LABELS[k])
+    type_col = c2.selectbox("Colonne du type d'actif (facultatif)", ["(aucune)"] + base_cols, key="sd_typecol", index=_guess_col(base_cols, ("type", "categ", "activ", "naf")))
+    country_col = c3.selectbox("Colonne pays (ISO ou nom anglais)", ["(aucune)"] + base_cols, key="sd_ctrycol",
+                               index=_guess_col(base_cols, ("pays_iso2", "pays_iso", "iso2", "iso3", "country", "pays")))
+    type_col = None if type_col == "(aucune)" else type_col
+    country_col = None if country_col == "(aucune)" else country_col
+    jrc_val_ok = bool(jrc and jrc["maxdmg"] and country_col)
+    modes = (["jrc_area"] if jrc_val_ok else []) + ["area", "col", "const"]
+    mode = st.radio("Valeur exposée", modes, key="sd_mode", format_func=lambda m: _DMG_VALUE_MODES[m])
+    v1, v2 = st.columns(2)
+    value_col = area_col = None
+    component, unit_value, const = "total", 0.0, 0.0
+    if mode == "col":
+        value_col = v1.selectbox("Colonne de valeur (€)", base_cols, key="sd_valcol")
+    elif mode == "const":
+        const = v1.number_input("Valeur exposée par point (€)", min_value=0.0, value=0.0, step=100000.0, key="sd_const")
+    else:
+        area_idx = _guess_col(base_cols, ("surface", "area", "m2", "m²"), default_none=False) - 1
+        area_col = v1.selectbox("Colonne de surface (m²)", base_cols, key="sd_areacol", index=max(0, area_idx))
+        if mode == "area":
+            unit_value = v2.number_input("Valeur de remplacement (€/m²)", min_value=0.0, value=0.0, step=50.0, key="sd_unit")
+        else:
+            component = "struct" if v2.radio("Valeur de remplacement JRC", ["Structure + contenu (total)", "Structure seule"], key="sd_comp").startswith("Structure seule") else "total"
+    continent = occ = None
+    floor_h = 0.0
+    if is_jrc:
+        conts = sorted(set(dmg.CONTINENTS.values()))
+        continent = st.selectbox("Continent de la courbe si le pays n'est pas reconnu", conts, index=conts.index("Europe"), key="sd_cont")
+    elif hzd is not None:
+        occs = hzd["occupancies"]
+        occ = {}
+        for col, (cls, pref) in zip(st.columns(3), (("industrial", "IND"), ("commercial", "COM"), ("residential", "RES"))):
+            opts = [o for o in occs if o.startswith(pref)]
+            if opts:
+                occ[cls] = col.selectbox(f"Occupation Hazus – {dmg.CLASS_LABELS[cls].lower()}", opts, key=f"sd_hz_occ_{cls}", format_func=lambda o: f"{o} – {occs[o]}" if occs.get(o) else o)
+        floor_h = _num_help(st, "Hauteur du plancher au-dessus du terrain (m)", "Les fonctions Hazus sont relatives au plancher du rez-de-chaussée ; 0 = plancher au niveau du terrain.",
+                            min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="sd_hz_floor")
+    ready = (jrc is not None and bool(jrc["curves"])) if is_jrc else hzd is not None
+    if st.button("Calculer les dommages de l'événement", type="primary", key="sd_calc", disabled=not ready):
+        classes = dmg.asset_class_series(base, type_col, default_cls)
+        curves, problems, conts_pt = {}, [], None
+        if is_jrc:
+            conts_pt, n_unk = dmg.continent_series(base, country_col, jrc, continent)
+            if n_unk:
+                problems.append(f"{n_unk} point(s) : pays non reconnu, courbe « {continent} » utilisée.")
+            for cont, cls in sorted(set(zip(conts_pt, classes))):
+                try:
+                    curves[f"{cont}|{cls}"] = dmg.jrc_curve_for(jrc, cont, cls)
+                except dmg.DamageError as e:
+                    problems.append(str(e))
+        else:
+            for cls in sorted(classes.dropna().unique()):
+                try:
+                    if occ.get(cls):
+                        curves[cls] = dmg.hazus_curve(hzd, occ[cls], floor_h)
+                    else:
+                        problems.append(f"Hazus : pas d'occupation pour la classe « {dmg.CLASS_LABELS.get(cls, cls)} ».")
+                except dmg.DamageError as e:
+                    problems.append(str(e))
+        try:
+            values = dmg.exposed_value(base, mode, value_col, area_col, unit_value, const, country_col, classes, jrc, component)
+            out = base.copy()
+            eur_cols = []
+            for k, c in depth_cols.items():
+                o, _ = dmg.estimate_damages(base, {0: c}, curves, classes, values, "JRC" if is_jrc else "FEMA Hazus", conts_pt, k)
+                o = o.rename(columns={dmg.column_ratio(0, k): f"dommage_evenement_{k}_ratio", dmg.column_eur(0, k): f"dommage_evenement_{k}_eur"})
+                for cc in o.columns:
+                    if cc not in out.columns:
+                        out[cc] = o[cc]
+                eur_cols.append(f"dommage_evenement_{k}_eur")
+            out["dommage_evenement_retenu_eur"] = out[eur_cols].max(axis=1, skipna=True).where(out[eur_cols].notna().any(axis=1))
+            st.session_state["scn_dmg_res"] = (name, out, eur_cols, problems)
+        except dmg.DamageError as e:
+            st.error(str(e))
+    got = st.session_state.get("scn_dmg_res")
+    if not got or got[0] != name:
+        return
+    _, out, eur_cols, problems = got
+    for p_ in problems:
+        st.warning(p_)
+    k_ = st.columns(len(eur_cols) + 1)
+    for i, c in enumerate(eur_cols):
+        _kpi(k_[i], "Perte " + c.replace("dommage_evenement_", "").replace("_eur", ""), _eur(float(out[c].sum(skipna=True))))
+    _kpi(k_[-1], "Perte retenue (max des deux)", _eur(float(out["dommage_evenement_retenu_eur"].sum(skipna=True))))
+    _cross_table(out, [c for c in out.columns if c.startswith("dommage_")], out["dommage_evenement_retenu_eur"].fillna(0) > 0, "scn_dmg_tbl", "Seulement les points avec une perte")
+    st.download_button("Télécharger le résultat avec les dommages (CSV)", _csv_bytes(out), "catmap_scenario_dommages.csv", "text/csv", key="scn_dmg_dl")
+
+
 def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
     """Hauteurs d'eau de l'événement (stagnation, débordement) aux points d'un portefeuille, avec la saturation du sol au début de la période."""
     st.markdown("**Hauteurs d'eau de l'événement sur un portefeuille**")
@@ -5601,7 +5826,7 @@ def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
     st.caption(f"Période {summ_['periode'][0]} → {summ_['periode'][1]} ; saturation : {scf.SAT_METHODS[summ_['saturation']]} ; conditions d'humidité : {summ_['amc']} ; grille : {summ_['grille']}.")
     _cross_table(res_, [c for c in res_.columns if c.startswith("scenario_")], res_[scf.STATUS] == "ok", "scn_tbl", "Seulement les points calculés")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_scenario_inondation.csv", "text/csv", key="scn_dl")
-    st.caption("Étape suivante : estimation des dommages du portefeuille à partir de ces hauteurs d'eau.")
+    _scenario_damage_block(name, res_, hz)
 
 
 def page_risques_climatiques():
