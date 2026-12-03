@@ -59,7 +59,8 @@ TREE_H_DEFAULT = 15.0
 TREE_MIN_SHARE = 0.10
 SLOPE_DEG_DEFAULT = 5.0
 CHUNK, WORKERS = 40, 4
-CALIB_FILE = Path(__file__).resolve().parent.parent / "data" / "clay_calibration.json"
+CALIB_FILE = Path(__file__).resolve().parent.parent / "data" / "drought" / "clay_calibration.json"
+CALIB_LEGACY = Path(__file__).resolve().parent.parent / "data" / "clay_calibration.json"      # ancien emplacement, lu s'il n'y a rien dans data/drought/
 FRANCE_BBOX = (41.3, 51.1, -5.2, 9.6)          # sud, nord, ouest, est (métropole) : les points hors de France ou en mer n'ont pas de classe BRGM et sont écartés
 
 
@@ -451,12 +452,14 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
 
 
 # ───────────────────────────── calibrage national (une seule fois) ─────────────────────────────
-def load_calibration(path: Path = CALIB_FILE) -> dict:
-    """Table de calibrage enregistrée (``data/clay_calibration.json``) ; dictionnaire vide si absente ou illisible."""
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception:                                           # noqa: BLE001
-        return {}
+def load_calibration(path: Optional[Path] = None) -> dict:
+    """Table de calibrage enregistrée (``data/drought/clay_calibration.json``, sinon l'ancien ``data/clay_calibration.json``) ; dictionnaire vide si absente ou illisible."""
+    for p in ([Path(path)] if path else [CALIB_FILE, CALIB_LEGACY]):
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:                                       # noqa: BLE001
+            continue
+    return {}
 
 
 def thresholds_for(source: str, calib: Optional[dict] = None) -> tuple:
