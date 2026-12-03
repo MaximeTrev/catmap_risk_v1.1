@@ -146,7 +146,8 @@ def rga_observed(res: pd.DataFrame, mode: str, rep: Optional[dict], src: str, ag
     out["scenario_rga_susceptibilite"] = r["susceptibilite"]
     out["scenario_rga_alea"] = r["alea"]
     out["scenario_rga_classe"] = r["classe"]
-    out["scenario_rga_score"] = r["score"]
+    if aggr != "none":
+        out["scenario_rga_classe*"] = r["score"]                    # « * » : risque aggravé (pente et/ou arbres)
     return out, ""
 
 
