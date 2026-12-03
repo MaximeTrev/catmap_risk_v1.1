@@ -58,6 +58,7 @@ from catmap import rga
 from catmap import scenario as scn
 from catmap import eventrain as er
 from catmap import scenflood as scf
+from catmap import scendrought as sdr
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5509,6 +5510,8 @@ def _secheresse_section():
     m[1].metric("Hors terre / couverture", summ_["hors_terre"])
     m[2].metric("Séries constantes", summ_["constantes"])
     m[3].metric("Lots en échec", summ_["echecs"])
+    if summ_.get("echecs"):
+        st.error("Première erreur Earth Engine : " + str(summ_.get("erreur") or "non précisée") + " — chaque point en échec porte son message dans la colonne « " + dg.STATUS + " ».")
     new_cols = [c for c in res_.columns if c.startswith(dg.RISK + "_")]
     _cross_table(res_, new_cols, res_[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_secheresse.csv", "text/csv", key="sc_dl")
@@ -5582,6 +5585,9 @@ def _scenario_section():
     d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
     d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
     per = _scenario_perimeter("scn_")
+    if kind == "Sécheresse":
+        _scenario_drought(d0, d1, per)
+        return
     if kind != "Inondation":
         st.caption(f"Scénario « {kind} » : période et périmètre sont pris en compte ; le calcul de l'aléa de ce type est l'étape suivante (voir le plan).")
         return
@@ -5636,6 +5642,129 @@ def _scenario_section():
     if r:
         _scenario_flood_dashboard(r)
     _scenario_flood_portfolio(d0, d1, haz, int(dur))
+
+
+def _scenario_drought(d0, d1, per) -> None:
+    """Sécheresse rejouée : indicateurs observés sur la période, période de retour, classe RGA observée, carte et tableau de bord, sur les mailles du périmètre ou sur un portefeuille."""
+    st.markdown("**Sécheresse**")
+    nm = sdr.months_in(d0, d1)
+    st.caption(f"Période retenue : {nm} mois entier(s) (les données ERA5-Land sont mensuelles : un mois touché, même en partie, compte en entier).")
+    _help_line("Méthode : sécheresse rejouée",
+               "**Données** : humidité du sol mensuelle ERA5-Land (≈ 11 km, 1951-2025), moyennée sur les couches choisies, puis indice (SWI relatif ou SSWI, référence 1951-2025).\n\n"
+               "**Indicateur observé sur la période** : *niveau* = minimum de l'indice ; *intensité* = somme des écarts sous le percentile de référence ; *variation* = chute maximale "
+               "sur la fenêtre glissante. **Période de retour** : valeur observée comparée à la loi GEV (moments L) ajustée sur la série annuelle 1951-2025 du même indicateur, comme dans "
+               "l'onglet Sécheresse ; bornée à 10 000 ans.\n\n"
+               "**Hypothèses** : la série annuelle (12 mois) sert de référence pour une période de n mois ; une période très différente de 12 mois pour l'intensité donne une période de retour "
+               "peu comparable ; maxima annuels indépendants et stationnaires.\n\n"
+               "**Classe RGA observée** : modèle ordinal calibré sur la carte du BRGM (section « Risque RGA » de l'onglet Sécheresse), appliqué à la valeur observée avec le modèle de la période "
+               "de retour standard la plus proche (hypothèse CatMap). **Limites** : réanalyse ≈ 11 km, pas de taux de dommage pour la sécheresse.\n\n"
+               "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_themes(("Données", ["era5land"]), ("SWI et SSWI", ["sswi"]), ("Niveau", ["catnat"]), ("Intensité cumulée", ["sech_usage"]), ("Variation", ["corti"]),
+                             ("Périodes de retour", ["gev"]), ("Modèle ordinal", ["ordinal"])), wide=True, label_style="font-size:.875rem")
+    c1, c2 = st.columns(2)
+    idx = c1.selectbox("Indice", list(dg.INDEXES), index=1, key="sdr_idx", format_func=lambda k: dg.INDEXES[k])
+    ind = c2.selectbox("Indicateur", list(dg.INDICATORS), key="sdr_ind", format_func=lambda k: dg.INDICATORS[k])
+    if ind == "intensite" and nm != 12:
+        st.warning(f"Intensité : la référence est annuelle (12 mois) et la période fait {nm} mois ; la période de retour est à lire avec prudence.")
+    c3, c4 = st.columns(2)
+    depth = _select_help("Couches de sol", "Couches ERA5-Land moyennées ; les sinistres sont mieux liés aux couches profondes.", list(dg.DEPTHS), key="sdr_depth",
+                         format_func=lambda k: dg.DEPTH_LABEL[k])
+    ncell = _num_help(c3, "Mailles au maximum", "Nombre maximal de mailles ERA5-Land calculées sur le périmètre (sous-échantillonnage régulier au-delà). Pour une boîte, le pas de grille est un multiple de 0,1°.",
+                      min_value=100, max_value=3000, value=1000, step=100, key="sdr_ncell")
+    mode = c4.radio("Calculer sur", ["Mailles du périmètre", "Mon portefeuille"], key="sdr_mode")
+    df = None
+    if mode == "Mon portefeuille":
+        df, lat_c, lon_c, name = _points_input("sdrp_")
+        if df is None:
+            return
+    if st.button("Calculer la sécheresse de la période", key="sdr_go"):
+        bar = st.progress(0.0)
+        try:
+            sd_, ed_ = scn.check_period(d0, d1)
+            ee_p, ee_a = _ee_credentials()
+            if df is None:
+                coast.init_ee(ee_p, ee_a)
+                ee = coast._ee()
+                with st.spinner("Sélection des mailles du périmètre…"):
+                    err = per.validate()
+                    if err:
+                        raise ValueError(" ".join(err))
+                    if per.bbox is not None:
+                        cells = sdr.grid_cells(per.bbox, int(ncell))
+                    else:
+                        parts = []
+                        for c_ in per.countries:
+                            g_ = sdr.country_cells(ee, scn.ee_region(scn.Perimeter(countries=[c_]), ee), None, max(50, int(ncell) // len(per.countries)))
+                            g_["pays"] = c_
+                            parts.append(g_)
+                        cells = pd.concat(parts, ignore_index=True)
+                lat_c, lon_c, name = "lat", "lon", "perimetre"
+                src_df = cells
+            else:
+                src_df = df
+            with st.spinner("Lecture des séries ERA5-Land et calcul des périodes de retour…"):
+                res_, summ_ = sdr.estimate(src_df, lat_c, lon_c, ee_p, ee_a, sd_, ed_, [idx], [ind], depth, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+            st.session_state["sdr_res"] = {"res": res_, "summ": summ_, "idx": idx, "ind": ind, "lat": lat_c, "lon": lon_c, "name": name, "per": mode}
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Sécheresse : {type(e).__name__} : {str(e)[:300]}")
+        bar.empty()
+    r = st.session_state.get("sdr_res")
+    if not r:
+        return
+    res_, summ_, idx, ind = r["res"], r["summ"], r["idx"], r["ind"]
+    ok = res_[sdr.STATUS] == "ok"
+    m = st.columns(4)
+    m[0].metric("Points / mailles", summ_["points"])
+    m[1].metric("Mailles ERA5-Land lues", summ_["mailles"])
+    m[2].metric("En échec", summ_["echecs"])
+    m[3].metric("Hors terre", summ_["hors_terre"])
+    st.caption(f"Dernier mois de données ERA5-Land : {summ_['dernier_mois']}.")
+    rc, vc = sdr.col(ind, idx, "rp"), sdr.col(ind, idx)
+    good = res_[ok & pd.to_numeric(res_.get(rc), errors="coerce").notna()] if rc in res_ else res_.iloc[0:0]
+    st.markdown("**Tableau de bord**")
+    if good.empty:
+        st.caption("Aucune maille avec une période de retour (mer, désert, période hors données).")
+        return
+    st.markdown(sdr.summary_text(good, ind, idx))
+    hist = scn.rp_histogram(pd.to_numeric(good[rc], errors="coerce").to_numpy(float))
+    try:
+        import plotly.graph_objects as go
+        fig = go.Figure(go.Bar(x=hist["classe"], y=hist["mailles"], text=[f"{v:.1f} %" for v in hist["part (%)"]], textposition="outside"))
+        fig.update_layout(title="Répartition des mailles par période de retour de la sécheresse", xaxis_title="Période de retour (ans)", yaxis_title="Nombre de mailles", height=340,
+                          margin=dict(l=10, r=10, t=50, b=10))
+        st.plotly_chart(fig, use_container_width=True, key="sdr_fig_rp")
+    except ImportError:
+        _stretch(st.dataframe, hist, hide_index=True)
+    if "pays" in good.columns:
+        ct = scn.country_ranking(pd.to_numeric(good[rc], errors="coerce").to_numpy(float), good["pays"].to_numpy())
+        _help_line("Pays les plus touchés (score de gravité)", scn.RANKING_HELP + "\n\n" + refs_themes(("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+        _stretch(st.dataframe, ct.head(20), hide_index=True)
+    # classe RGA observée (si un modèle a été ajusté dans l'onglet Sécheresse)
+    got_r = st.session_state.get("rga_reports")
+    full = res_.copy()
+    if got_r and r["per"] == "Mon portefeuille" or got_r and dg.COLS["clay_ol"] in full.columns:
+        full, msg = sdr.rga_by_nearest(full, got_r["reports"], got_r["params"], ind, idx, got_r["params"][4])
+        if msg:
+            st.caption("Classe RGA non calculée : " + msg)
+    else:
+        st.caption("Classe RGA observée : ajustez d'abord le modèle dans l'onglet Risques climatiques → Sécheresse (« Ajuster le modèle »).")
+    st.markdown("**Carte**")
+    full = full[ok.to_numpy()]
+    kinds = ["Période de retour", "Valeur de l'indicateur"] + (["Classe RGA observée (couleurs BRGM)"] if "scenario_rga_score" in full and full["scenario_rga_score"].notna().any() else [])
+    kind = st.radio("Afficher", kinds, horizontal=True, key="sdr_kind")
+    popup = [c for c in (rc, vc, "scenario_rga_classe", "pays") if c in full.columns]
+    lat_c, lon_c = r["lat"], r["lon"]
+    if kind == kinds[0]:
+        tmp = full.copy()
+        tmp["_lg"] = np.log2(np.maximum(pd.to_numeric(tmp[rc], errors="coerce"), 1.0))
+        _results_map(tmp, lat_c, lon_c, "_lg", "value", f"sdr_map_rp_{len(full)}", "Période de retour (ans, échelle log2)", popup, raw_col=rc)
+    elif kind == kinds[1]:
+        tmp = full.copy()
+        tmp["_sev"] = rga.severity(ind, pd.to_numeric(tmp[vc], errors="coerce"))
+        _results_map(tmp, lat_c, lon_c, "_sev", "value", f"sdr_map_val_{len(full)}", dg.INDICATORS[ind].split(" (")[0], popup, raw_col=vc)
+    else:
+        _results_map(full, lat_c, lon_c, "scenario_rga_score", "class", f"sdr_map_rga_{len(full)}", "Risque RGA observé", popup)
+    st.download_button("Télécharger le résultat (CSV)", _csv_bytes(full), "catmap_scenario_secheresse.csv", "text/csv", key="sdr_dl")
 
 
 def _scenario_flood_dashboard(r: dict) -> None:
@@ -5832,7 +5961,7 @@ def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
 
 
 def page_risques_climatiques():
-    st.title("Risque climatiques")
+    st.title("Risques climatiques")
     tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
     with tabs[0]:
         _safe_tab(_exposition_section, "Débordement et submersion")
@@ -5856,7 +5985,7 @@ def page_scenario():
 
 
 PAGES = {"Géolocalisation": page_geolocalisation, "Temps réel": page_temps_reel,
-         "Risque climatiques": page_risques_climatiques, "Scénario": page_scenario}
+         "Risques climatiques": page_risques_climatiques, "Scénario": page_scenario}
 
 
 def main():
