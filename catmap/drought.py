@@ -305,8 +305,8 @@ def _static_layers(ee, slope_src: str = "glo30"):
 
 def _meta_trees(ee, pts: list, k: float) -> dict:
     """Arbre à proximité d'après la hauteur de canopée à 1 m : 1 si un arbre d'au moins h m (h dans CANOPY_H) se trouve à moins de k × h m, sinon 0."""
-    canopy = ee.ImageCollection(META_ASSET).mosaic()
-    canopy = canopy.select([0])
+    canopy = ee.ImageCollection(META_ASSET).mosaic().select([0])
+    canopy = canopy.updateMask(canopy.lte(120))                  # valeurs hors plage (sans donnée : 255 en entier non signé) écartées ; unité supposée : mètres, à vérifier au diagnostic
     feats = [ee.Feature(ee.Geometry.Point([lo, la]).buffer(float(k) * h), {"k": int(i), "h": h}) for i, lo, la in pts for h in CANOPY_H]
 
     def per(f):
@@ -517,6 +517,15 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
                 except Exception:                               # noqa: BLE001
                     pass
             add(f"jeu {lab}", img is not None, det if img is not None else f"illisible ({asset}) : option indisponible")
+        try:
+            mp = {"Beauce": (48.2, 1.8), "Sud de Toulouse (forêt)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
+            fc = ee.FeatureCollection([ee.Feature(ee.Geometry.Point([lo, la]), {"n": n}) for n, (la, lo) in mp.items()])
+            band = ee.ImageCollection(META_ASSET).mosaic().select([0])
+            vals = band.reduceRegions(fc, ee.Reducer.max(), scale=1).getInfo()
+            add("valeurs de la bande Meta (hauteur attendue en m : ~0 en Beauce, 5 à 40 en forêt)", True,
+                " ; ".join(f"{f['properties']['n']} : {f['properties'].get('max')}" for f in vals.get("features", [])))
+        except Exception as e:                                  # noqa: BLE001
+            add("valeurs de la bande Meta", False, f"{type(e).__name__}: {str(e)[:120]}")
         places = {"Beauce": (48.2, 1.8), "Sud de Toulouse (point en zone boisée)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
         pts = [(i, lo, la) for i, (la, lo) in enumerate(places.values())]
         st_ = _fetch_static(ee, pts, layers, ok, 15.0)
