@@ -340,18 +340,44 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     times_ref: list = []
     done = 0
 
-    def work(b):
+    def one(b):
         t, s = _fetch_series(ee, b, DEPTHS[depth], START_YEAR, END_YEAR)
         return t, s, _fetch_static(ee, b, static, ok, tree_r)
+
+    def work(b):
+        """Lot entier ; en cas d'échec, repli par morceaux de 10 puis un par un (limite de taille ou de mémoire Earth Engine)."""
+        try:
+            return (*one(b), {})
+        except Exception as e0:                                 # noqa: BLE001
+            if len(b) == 1:
+                return [], {}, {}, {b[0][0]: f"{type(e0).__name__}: {str(e0)[:160]}"}
+            t_, s_, st_, last = [], {}, {}, f"{type(e0).__name__}: {str(e0)[:160]}"
+            for size in (10, 1):
+                bad = []
+                for a in range(0, len(b), size):
+                    sub = b[a:a + size]
+                    try:
+                        t1, s1, k1 = one(sub)
+                        t_ = t_ or t1
+                        s_.update(s1)
+                        st_.update(k1)
+                    except Exception as e1:                     # noqa: BLE001
+                        last = f"{type(e1).__name__}: {str(e1)[:160]}"
+                        bad += sub
+                b = bad
+                if not b:
+                    break
+            return t_, s_, st_, {x[0]: last for x in b}
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futs = {pool.submit(work, b): b for b in batches}
         for fu in as_completed(futs):
             b = futs[fu]
             try:
-                t, s, st_ = fu.result()
+                t, s, st_, bad_ = fu.result()
                 times_ref = times_ref or t
                 series.update(s)
                 stat.update(st_)
+                failed.update(bad_)
             except Exception as e:                              # noqa: BLE001
                 for kk, _, _ in b:
                     failed[kk] = f"{type(e).__name__}: {str(e)[:160]}"
@@ -410,7 +436,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     for c_, v in new.items():
         out[c_] = v
     out[STATUS] = status
-    return out, {"points": len(out), "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "echecs": len(failed), "hors_terre": n_sea, "constantes": n_const,
+    return out, {"points": len(out), "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "echecs": len(failed), "erreur": (next(iter(failed.values())) if failed else ""), "hors_terre": n_sea, "constantes": n_const,
                  "jeux": ok, "periode_reference": ref, "indices": indexes, "indicateurs": inds, "profondeur": depth, "echelle_mois": k}
 
 
