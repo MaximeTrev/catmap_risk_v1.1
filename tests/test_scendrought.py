@@ -76,7 +76,7 @@ class TRga(unittest.TestCase):
         c = list(out["scenario_rga_classe"])
         self.assertEqual(c[0], 0)
         self.assertGreaterEqual(c[2], c[1])
-        self.assertAlmostEqual(out["scenario_rga_score"][1] - c[1], 0.5)
+        self.assertAlmostEqual(out["scenario_rga_classe*"][1] - c[1], 0.5)
         _, m2 = sd.rga_observed(res, "nofit", None, "ol", "add", 5.0, 0.1, "intensite", "sswi")
         self.assertIn("SSWI de niveau", m2)
         _, m3 = sd.rga_observed(res, "fit", None, "ol", "add", 5.0, 0.1, "niveau", "sswi")
