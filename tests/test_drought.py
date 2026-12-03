@@ -104,7 +104,7 @@ class TestEstimate(unittest.TestCase):
                 out[k] = np.full(len(YRS), np.nan) if la < 0 else (np.full(len(YRS), 0.3) if la > 43.5 else series())
             return times, out
 
-        def fake_static(ee, pts, layers, ok, r):
+        def fake_static(ee, pts, layers, ok, r, *a, **k):
             return {k: {"clay_ol": 45.0, "clay_sg": 35.0, "slope": 8.0, "tree": 0.3} for k, _, _ in pts}
         with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", return_value=mock.MagicMock()), \
                 mock.patch.object(dr, "_static_layers", return_value=(None, {"clay_ol": True, "clay_sg": True, "slope": True})), \
@@ -261,3 +261,13 @@ class TestNationalCalibration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSources(unittest.TestCase):
+    def test_sources_and_refs(self):
+        from catmap import references as rf_
+        self.assertIn("gem15", dr.SLOPE_SOURCES)
+        self.assertIn("meta", dr.TREE_SOURCES)
+        self.assertEqual(list(dr.CANOPY_H), sorted(dr.CANOPY_H))
+        self.assertIn("Batchu", rf_.refs_themes(("Pente", ["gem15"])))
+        self.assertIn("Tolan", rf_.refs_themes(("Arbres", ["meta_canopy"])))
