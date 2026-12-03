@@ -61,7 +61,7 @@ def load_points_bytes(raw: bytes, name: str = "") -> tuple[pd.DataFrame, dict]:
             if c != "cell":
                 df[c] = pd.to_numeric(df[c], errors="coerce")
         return df, {}
-    obj = json.loads(raw.decode("utf-8"))
+    obj = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(obj, dict) or "data" not in obj or "columns" not in obj:
         if isinstance(obj, dict) and "sources" in obj:
             raise ValueError("ce fichier est la table des seuils d'argile (clay_calibration.json), qui ne contient pas les points. Il faut le fichier rga_points.json, "
@@ -80,10 +80,26 @@ def points_path() -> Path:
 
 
 def load_points(path: Optional[Path] = None) -> tuple[Optional[pd.DataFrame], dict]:
+    df, cfg, _ = load_points_diag(path)
+    return df, cfg
+
+
+def load_points_diag(path: Optional[Path] = None) -> tuple[Optional[pd.DataFrame], dict, str]:
+    """Comme ``load_points`` mais renvoie aussi la raison d'un échec (fichier introuvable, vide, illisible) avec les chemins testés et la taille."""
+    p = Path(path or points_path())
+    tried = " ; ".join(str(x) for x in ([p] if path else [POINTS_FILE, POINTS_LEGACY]))
     try:
-        return load_points_bytes(Path(path or points_path()).read_bytes())
-    except (OSError, ValueError, KeyError):
-        return None, {}
+        raw = p.read_bytes()
+    except OSError as e:
+        return None, {}, f"fichier introuvable ou illisible ({type(e).__name__}) ; chemins testés : {tried}"
+    if len(raw) < 200:
+        head = raw[:120].decode("utf-8", "replace")
+        return None, {}, f"fichier trop petit ({len(raw)} octets) : probablement un pointeur Git LFS ou un fichier vide ; début : {head!r}"
+    try:
+        df, cfg = load_points_bytes(raw)
+    except Exception as e:                                      # noqa: BLE001 - le message est affiché à l'utilisateur
+        return None, {}, f"fichier de {len(raw) / 1e6:.1f} Mo illisible ({type(e).__name__} : {str(e)[:160]})"
+    return df, cfg, f"{p} ({len(raw) / 1e6:.1f} Mo)"
 
 
 def dedupe(df: pd.DataFrame, decimals: int = 4) -> tuple[pd.DataFrame, int]:
