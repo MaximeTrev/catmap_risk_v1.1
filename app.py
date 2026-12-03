@@ -5442,9 +5442,9 @@ def _secheresse_section():
                "score du risque RGA (+0,2 pente, +0,3 arbre). Hypothèses de CatMap (aucun poids publié trouvé).\n\n"
                "**Arbre à proximité** : part de pixels « arbres » (WorldCover 10 m) dans un disque de rayon k × H. DGALN (2004) : au moins 1 H du bâtiment pour un arbre "
                "isolé, 1,5 H pour une haie. Limites : H unique supposé ; arbre isolé et haie indiscernables.\n\n"
-               "**Pente** : Copernicus GLO-30 (30 m, modèle de surface). Aucun seuil chiffré trouvé : 5° est une valeur de départ. Limite : 30 m ne résout pas l'échelle "
-               "du bâtiment.\n\n"
-               + refs_themes(("Arbres", ["dgaln", "worldcover"]), ("Pente", ["dgaln", "glo30"])), wide=True, label_style="font-size:.875rem")
+               "**Pente** : Copernicus GLO-30 (30 m, modèle de surface). Aucun seuil chiffré trouvé : 5° est une valeur de départ. Option GEM-15 (Google, terrain nu 15 m, expérimental, "
+               "non couvert en Russie, Chine, Mongolie). Limite : 15 à 30 m ne résout pas l'échelle du bâtiment.\n\n"
+               + refs_themes(("Arbres", ["dgaln", "worldcover", "meta_canopy"]), ("Pente", ["dgaln", "glo30", "gem15"])), wide=True, label_style="font-size:.875rem")
     _help_line("Végétation : données et résolution",
                "**Base de données** : ESA WorldCover 2021 v200 (Zanaga et al., 2022), classe « arbres » (code 10), **résolution 10 m**, mondiale, issue de Sentinel-1 et Sentinel-2.\n\n"
                "**Méthode** : part de pixels de 10 m classés « arbres » dans un disque de rayon k × H autour du point (15 m par défaut), soit environ 7 pixels : la part avance par pas d'environ "
@@ -5462,13 +5462,25 @@ def _secheresse_section():
                     min_value=0.01, max_value=1.0, value=dg.TREE_MIN_SHARE, step=0.05, key="sc_ts")
     sth = _num_help(f4, "Pente forte à partir de (°)", "Seuil de pente du facteur aggravant. Aucun seuil publié trouvé : 5° est une valeur de départ.", left=True, min_value=0.5,
                     max_value=45.0, value=dg.SLOPE_DEG_DEFAULT, step=0.5, key="sc_st")
+    g1_, g2_ = st.columns(2)
+    with g1_:
+        tree_src = _select_help("Source des arbres", "WorldCover : part de pixels de 10 m « arbres » dans le disque (2021). Meta et WRI : hauteur de canopée à 1 m (catalogue communautaire Earth Engine, "
+                                "imagerie 2018-2020, erreur moyenne 2,8 m) : un arbre d'au moins h m (3, 6, 10, 15, 20, 25 ou 30 m) à moins de k × h m rend « arbre à proximité » égal à 1 ; "
+                                "la hauteur d'arbre ci-dessus n'est alors pas utilisée. Utilisation non commerciale au regard de l'abonnement ; Meta : CC BY 4.0.",
+                                list(dg.TREE_SOURCES), key="sc_tsrc", format_func=lambda k: dg.TREE_SOURCES[k])
+    with g2_:
+        slope_src = _select_help("Source de la pente", "GLO-30 : modèle de surface à 30 m (contient bâti et canopée). GEM-15 (Google, expérimental, CC BY 4.0) : terrain nu à 15 m, "
+                                 "60°S à 84°N hors Russie, Chine, Mongolie, Groenland, Antarctique ; GLO-30 est utilisé là où GEM-15 n'a pas de valeur (eau, glace, zones hors couverture). "
+                                 "Altitudes en EGM96 : sans effet sur une pente. Précision verticale non publiée : à valider.", list(dg.SLOPE_SOURCES), left=True, key="sc_ssrc",
+                                 format_func=lambda k: dg.SLOPE_SOURCES[k])
     if st.button("Estimer l'aléa sécheresse et les caractéristiques du terrain", key="sc_go", disabled=not idxs or not inds or not rps):
         ee_p, ee_a = _ee_credentials()
         bar = st.progress(0.0)
         try:
             with st.spinner("Lecture des séries d'humidité du sol et des couches argile, arbres, pente…"):
                 res_, summ_ = dg.estimate(df, lat_c, lon_c, ee_p, ee_a, idxs, inds, rps, depth, int(kk), float(pct), int(win), clay_src, tuple(float(x) for x in thr),
-                                          float(th), float(tfac), float(tsh), float(sth), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                                          float(th), float(tfac), float(tsh), float(sth), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))),
+                                          tree_src=tree_src, slope_src=slope_src)
             st.session_state["sec_result"] = (name, res_, summ_, lat_c, lon_c)
         except (dg.TileError, ValueError) as e:
             st.error(f"Sécheresse : {e}")
