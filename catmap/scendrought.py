@@ -123,44 +123,30 @@ def grid_cells(bbox: tuple, max_cells: int = MAX_CELLS) -> pd.DataFrame:
     return pd.DataFrame({"lat": np.round(g[:, 0], 4), "lon": np.round(g[:, 1], 4), "pas_mailles": step})
 
 
-def apply_rga(df: pd.DataFrame, rep: dict, ind: str, idx: str, aggr: str, src: str, value_col: str, slope_thr: float, tree_share: float) -> pd.DataFrame:
-    """Classe RGA observée : modèle du rapport ``rep`` appliqué à la valeur observée (colonne ``value_col``) et aux caractéristiques statiques du point."""
-    out = rga.apply_to_points(df, rep, ind, 0, aggr, src, value_col if rep["drought_col"] else None, slope_thr, tree_share,
-                              dg.COLS["tree"], dg.COLS["slope"], dg.COLS["clay_ol"], dg.COLS["clay_sg"])
-    return out.rename(columns={"rga_classe_RP0": "scenario_rga_classe", "rga_score_RP0": "scenario_rga_score"})
-
-
-def rga_by_nearest(res: pd.DataFrame, reports: dict, params: tuple, ind: str, idx: str, aggr: str) -> tuple[pd.DataFrame, str]:
-    """Classe RGA observée de chaque maille avec le modèle de la période de retour standard la plus proche (en log) de celle de l'événement. ``reports`` : {RP: rapport d'ajustement}
-    (clé 0 si le modèle n'utilise pas la sécheresse) ; ``params`` : (source d'argile, indicateur, indice, avec sécheresse, aggr, coupures, seuil pente, part d'arbres)."""
-    src, f_ind, f_idx, with_dr, f_aggr, _cut, sth, tsh = params
-    if with_dr and (f_ind != ind or f_idx != idx):
-        return res, f"le modèle RGA a été ajusté sur « {f_ind} · {f_idx} » : choisissez le même indicateur et indice pour la classe RGA."
-    vc, rc = col(ind, idx), col(ind, idx, "rp")
+def rga_observed(res: pd.DataFrame, mode: str, rep: Optional[dict], src: str, aggr: str, sth: float, tsh: float, ind: str, idx: str) -> tuple[pd.DataFrame, str]:
+    """Risque RGA observé : susceptibilité (argile) × aléa de la période (classe du SSWI de niveau observé), puis aggravants pente et arbre. Seul le SSWI de niveau a des classes d'aléa."""
+    if (ind, idx) != ("niveau", "sswi"):
+        return res, "les classes d'aléa n'existent que pour le SSWI de niveau : choisissez cet indice et cet indicateur."
+    vc = col(ind, idx)
     if vc not in res:
         return res, "colonne de valeur observée absente."
     out = res.copy()
-    out["scenario_rga_classe"] = np.nan
-    out["scenario_rga_score"] = np.nan
-    t = pd.to_numeric(out[rc], errors="coerce").to_numpy(float)
-    if with_dr:
-        avail = np.array(sorted(k for k, r in reports.items() if k and "erreur" not in r), float)
-        if not len(avail):
-            return res, "aucun ajustement par période de retour disponible."
-        near = avail[np.abs(np.log(np.maximum(t, 1.0))[:, None] - np.log(avail)[None, :]).argmin(1)]
-    else:
-        near = np.zeros(len(out))
-    for T in np.unique(near[np.isfinite(t)] if with_dr else near):
-        rep = reports.get(int(T))
-        if rep is None or "erreur" in rep:
-            continue
-        m = (near == T) & (np.isfinite(t) if with_dr else True)
-        sub = res[m]
-        if sub.empty:
-            continue
-        got = apply_rga(sub, rep, ind, idx, aggr, src, vc, sth, tsh)
-        out.loc[m, "scenario_rga_classe"] = got["scenario_rga_classe"].to_numpy()
-        out.loc[m, "scenario_rga_score"] = got["scenario_rga_score"].to_numpy()
+    try:
+        c_ol = pd.to_numeric(out[dg.COLS["clay_ol"]], errors="coerce")
+        sub = out
+        if mode == "nofit":
+            sub = out.copy()
+            thr = dg.thresholds_for(src if src != "mean" else "ol")[0]
+            sub[dg.COLS["clay_cls"]] = [dg.clay_class(v, thr) for v in rga.clay_values(out, src, dg.COLS["clay_ol"], dg.COLS["clay_sg"])]
+        r = rga.risk(sub, mode, rep, src, dg.COLS["clay_cls"], pd.to_numeric(out[vc], errors="coerce").to_numpy(float), aggr,
+                     pd.to_numeric(out[dg.COLS["slope"]], errors="coerce").to_numpy(float), pd.to_numeric(out[dg.COLS["tree"]], errors="coerce").to_numpy(float), sth, tsh,
+                     dg.COLS["clay_ol"], dg.COLS["clay_sg"])
+    except (ValueError, KeyError) as e:
+        return res, str(e)
+    out["scenario_rga_susceptibilite"] = r["susceptibilite"]
+    out["scenario_rga_alea"] = r["alea"]
+    out["scenario_rga_classe"] = r["classe"]
+    out["scenario_rga_score"] = r["score"]
     return out, ""
 
 
