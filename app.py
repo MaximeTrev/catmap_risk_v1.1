@@ -5166,8 +5166,7 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
                         key="rg_mode", format_func=lambda k: rga.SUSC_MODES[k])
     c3, c4 = st.columns(2)
     with c3:
-        aggr = _select_help("Facteurs aggravants (pente, arbre)", "Aucun, ou ajout au score : +0,2 pente forte, +0,3 arbre à proximité (valeurs fixes, hypothèses CatMap).", ["none", "add"], key="rg_agg",
-                            format_func=lambda k: "Aucun" if k == "none" else "Ajout (+0,2 pente, +0,3 arbre)")
+        aggr = _select_help("Facteurs aggravants (pente, arbre)", "Aucun, pente seule (+0,2), arbres seuls (+0,3) ou les deux, ajoutés au score (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0.", list(rga.AGG_CHOICES), key="rg_agg", format_func=lambda k: rga.AGG_CHOICES[k])
     cut = "parts"
     if mode == "fit":
         with c4:
@@ -5739,7 +5738,7 @@ def _scenario_drought(d0, d1, per) -> None:
         got_r = st.session_state.get("rga_reports")
         sm_, ag_ = st.columns(2)
         smode = sm_.selectbox("Susceptibilité (argile)", list(rga.SUSC_MODES), key="sdr_smode", format_func=lambda k: rga.SUSC_MODES[k])
-        agg = ag_.selectbox("Facteurs aggravants (pente, arbre)", ["none", "add"], key="sdr_agg", format_func=lambda k: "Aucun" if k == "none" else "Ajout (+0,2 pente, +0,3 arbre)")
+        agg = ag_.selectbox("Facteurs aggravants (pente, arbre)", list(rga.AGG_CHOICES), key="sdr_agg", format_func=lambda k: rga.AGG_CHOICES[k])
         rep_ = None if not got_r else got_r["reports"].get(0)
         src_ = got_r["params"][0] if got_r else "ol"
         full, msg = sdr.rga_observed(full, smode, rep_, src_, agg, dg.SLOPE_DEG_DEFAULT, dg.TREE_MIN_SHARE, ind, idx)
