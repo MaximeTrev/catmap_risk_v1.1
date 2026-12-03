@@ -226,7 +226,7 @@ class TestAppSmoke(unittest.TestCase):
             self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
 
     def test_georisques_page_renders(self):
-        app, st = self.load({"Navigation": "Risque climatiques"})
+        app, st = self.load({"Navigation": "Risques climatiques"})
         with self.fake_cyclones():
             app.get_settings = lambda: __import__("catmap.config", fromlist=["x"]).load_settings(env={})
             app.main()
