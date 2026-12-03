@@ -5151,7 +5151,8 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
                "Seul le SSWI de niveau a ces classes.\n\n"
                "**Croisement** : minimum de la susceptibilité et de la classe d'aléa (hypothèse CatMap, sans référence : aucune sécheresse → 0 ; une faible susceptibilité plafonne le risque).\n\n"
                "**Aggravants** : score = classe + 0,2 si pente forte + 0,3 si arbre à proximité (valeurs fixes, hypothèses CatMap sans référence) ; une classe 0 reste 0 ; "
-               "ex. classe 3 avec pente et arbre : 3,5.\n\n"
+               "ex. classe 3 avec pente et arbre : 3,5. Le résultat est une colonne à part : `rga_classe_RP10` = risque normal, `rga_classe_RP10*` (astérisque) = risque aggravé ; "
+               "les deux sont affichables sur la carte.\n\n"
                "**Validation** : blocs spatiaux de 1° (5 plis), kappa pondéré (échelle de Landis et Koch). **Limites** : transposition hors de France non validée ; croisement non validé sur sinistres. "
                "Données brutes via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).\n\n"
                + refs_themes(("Régression ordinale", ["ordinal"]), ("Accord entre classes", ["kappa"]), ("Validation spatiale", ["spatialcv"]), ("Classes d'aléa (SSWI)", ["sswi"]),
@@ -5225,7 +5226,9 @@ def _rga_block(name, rps, clay_src, thr, depth, kk, pct, win, tsh, sth):
             out["rga_susceptibilite_classe"] = r_["susceptibilite"]
             out[f"rga_alea_classe_RP{T}"] = r_["alea"]
             out[f"rga_classe_RP{T}"] = r_["classe"]
-            out[f"rga_score_RP{T}"] = r_["score"]
+            out.pop(f"rga_classe_RP{T}*", None)
+            if aggr != "none":
+                out[f"rga_classe_RP{T}*"] = r_["score"]             # « * » : risque aggravé (classe + 0,2 pente et/ou + 0,3 arbres ; classe 0 inchangée)
             done_t.append(T)
         st.session_state["rga_out"] = (name, out, done_t, miss)
     o = st.session_state.get("rga_out")
@@ -5323,18 +5326,23 @@ def _secheresse_map_block(name: str, res_: pd.DataFrame, lat_c: str, lon_c: str)
     full = ro[1] if ro and ro[0] == name else res_
     ok = full[dg.STATUS] == "ok" if dg.STATUS in full else pd.Series(True, index=full.index)
     full = full[ok]
-    rga_cols = [c for c in full.columns if c.startswith("rga_score_RP")]
+    rga_cols = [c for c in full.columns if c.startswith("rga_classe_RP") and not c.endswith("*")]
     kinds = ["Risque RGA (susceptibilité × aléa)", "Susceptibilité (classe BRGM équivalente)", "Aléa sécheresse (niveau, intensité, variation)", "Argile", "Facteurs aggravants"]
     kind = st.radio("Afficher", kinds, horizontal=True, key="sm_kind")
-    popup = [c for c in (dg.COLS["clay"], dg.COLS["clay_cls"], dg.COLS["aggr"]) if c in full.columns] + rga_cols[:3]
+    popup = [c for c in (dg.COLS["clay"], dg.COLS["clay_cls"], dg.COLS["aggr"]) if c in full.columns]
     if kind == kinds[0]:
         if not rga_cols:
             st.caption("Pas encore de classe RGA : dans « Risque RGA : susceptibilité × aléa sécheresse », (ajustez la susceptibilité si elle est calibrée, puis) cliquez « Appliquer le risque RGA à mes points ». "
                        "Elle s'affichera ici par défaut, avec les couleurs de la carte d'exposition du BRGM.")
             return
-        sel = st.selectbox("Période de retour", rga_cols, key="sm_rga", format_func=lambda c: "RP " + c.replace("rga_score_RP", "") + " ans")
-        agg = "rga_classe_RP" + sel.replace("rga_score_RP", "")
-        _results_map(full, lat_c, lon_c, sel, "class", f"sm_map_rga_{sel}_{len(full)}", "Risque RGA", [agg] + popup)
+        sel = st.selectbox("Période de retour", rga_cols, key="sm_rga", format_func=lambda c: "RP " + c.replace("rga_classe_RP", "") + " ans")
+        star = sel + "*"
+        show = sel
+        if star in full.columns:
+            version = st.radio("Version du risque", ["Normal", "Aggravé (*)"], horizontal=True, key="sm_ver")
+            show = star if version.startswith("Aggravé") else sel
+        _results_map(full, lat_c, lon_c, show, "class", f"sm_map_rga_{show}_{len(full)}", "Risque RGA aggravé (*)" if show.endswith("*") else "Risque RGA",
+                     [sel] + ([star] if star in full.columns else []) + popup)
     elif kind == kinds[1]:
         if "rga_susceptibilite_classe" not in full.columns:
             st.caption("Pas encore de susceptibilité : cliquez « Appliquer le risque RGA à mes points ».")
@@ -5505,9 +5513,11 @@ def _secheresse_section():
     m[3].metric("Lots en échec", summ_["echecs"])
     if summ_.get("echecs"):
         st.error("Première erreur Earth Engine : " + str(summ_.get("erreur") or "non précisée") + " — chaque point en échec porte son message dans la colonne « " + dg.STATUS + " ».")
-    new_cols = [c for c in res_.columns if c.startswith(dg.RISK + "_")]
-    _cross_table(res_, new_cols, res_[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
-    st.download_button("Télécharger le résultat (CSV)", _csv_bytes(res_), "catmap_secheresse.csv", "text/csv", key="sc_dl")
+    ro_ = st.session_state.get("rga_out")
+    tab = ro_[1] if ro_ and ro_[0] == name else res_                  # avec les colonnes du risque RGA une fois appliqué
+    new_cols = [c for c in tab.columns if c.startswith(dg.RISK + "_") or c.startswith("rga_")]
+    _cross_table(tab, new_cols, tab[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
+    st.download_button("Télécharger le résultat (CSV)", _csv_bytes(tab), "catmap_secheresse.csv", "text/csv", key="sc_dl")
     _secheresse_map_block(name, res_, lc_, lo_)
     st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
@@ -5748,9 +5758,9 @@ def _scenario_drought(d0, d1, per) -> None:
         st.caption("Risque RGA observé : disponible avec le SSWI de niveau (classes d'aléa), sur les mailles du périmètre ou un portefeuille avec argile.")
     st.markdown("**Carte**")
     full = full[ok.to_numpy()]
-    kinds = ["Période de retour", "Valeur de l'indicateur"] + (["Classe RGA observée (couleurs BRGM)"] if "scenario_rga_score" in full and full["scenario_rga_score"].notna().any() else [])
+    kinds = ["Période de retour", "Valeur de l'indicateur"] + (["Risque RGA observé (couleurs BRGM)"] if "scenario_rga_classe" in full and full["scenario_rga_classe"].notna().any() else [])
     kind = st.radio("Afficher", kinds, horizontal=True, key="sdr_kind")
-    popup = [c for c in (rc, vc, "scenario_rga_susceptibilite", "scenario_rga_alea", "scenario_rga_classe", "pays") if c in full.columns]
+    popup = [c for c in (rc, vc, "scenario_rga_susceptibilite", "scenario_rga_alea", "scenario_rga_classe", "scenario_rga_classe*", "pays") if c in full.columns]
     lat_c, lon_c = r["lat"], r["lon"]
     if kind == kinds[0]:
         tmp = full.copy()
@@ -5761,7 +5771,10 @@ def _scenario_drought(d0, d1, per) -> None:
         tmp["_sev"] = rga.severity(ind, pd.to_numeric(tmp[vc], errors="coerce"))
         _results_map(tmp, lat_c, lon_c, "_sev", "value", f"sdr_map_val_{len(full)}", dg.INDICATORS[ind].split(" (")[0], popup, raw_col=vc)
     else:
-        _results_map(full, lat_c, lon_c, "scenario_rga_score", "class", f"sdr_map_rga_{len(full)}", "Risque RGA observé (susceptibilité × aléa)", popup)
+        show = "scenario_rga_classe"
+        if "scenario_rga_classe*" in full.columns:
+            show = "scenario_rga_classe*" if st.radio("Version du risque", ["Normal", "Aggravé (*)"], horizontal=True, key="sdr_ver").startswith("Aggravé") else show
+        _results_map(full, lat_c, lon_c, show, "class", f"sdr_map_rga_{show}_{len(full)}", "Risque RGA observé" + (" aggravé (*)" if show.endswith("*") else ""), popup)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(full), "catmap_scenario_secheresse.csv", "text/csv", key="sdr_dl")
 
 
