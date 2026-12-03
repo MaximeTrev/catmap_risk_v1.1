@@ -127,3 +127,13 @@ class TestClayOnlyFit(unittest.TestCase):
         su = rga.susceptibility(df, "fit", rep, "ol", None)
         self.assertEqual(len(su), n)
         self.assertGreater(np.corrcoef(su, y)[0, 1], 0.5)
+
+
+class TestAggrChoice(unittest.TestCase):
+    def test_choices(self):
+        df = pd.DataFrame({"cls": [3]})
+        sc = {a: rga.risk(df, "nofit", None, "ol", "cls", [-2.5], a, [10], [1], 5.0, 0.1)["score"][0] for a in ("none", "slope", "tree", "both")}
+        self.assertEqual(sc["none"], 3)
+        self.assertAlmostEqual(sc["slope"], 3.2)
+        self.assertAlmostEqual(sc["tree"], 3.3)
+        self.assertAlmostEqual(sc["both"], 3.5)
