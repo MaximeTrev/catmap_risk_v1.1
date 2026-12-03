@@ -243,6 +243,18 @@ class TestNationalCalibration(unittest.TestCase):
             out2, s2 = dr.drought_by_cell(out, None, None)       # déjà calculé : aucun nouvel appel
             self.assertEqual(calls, [2]); self.assertEqual(s2["cellules_calculees"], 0)
 
+    def test_calibration_paths(self):
+        import tempfile, json
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as t:
+            new, old = Path(t) / "drought" / "c.json", Path(t) / "c.json"
+            new.parent.mkdir()
+            old.write_text(json.dumps({"n": 1}))
+            with mock.patch.object(dr, "CALIB_FILE", new), mock.patch.object(dr, "CALIB_LEGACY", old):
+                self.assertEqual(dr.load_calibration()["n"], 1)          # repli sur l'ancien emplacement
+                new.write_text(json.dumps({"n": 2}))
+                self.assertEqual(dr.load_calibration()["n"], 2)          # le nouveau prime
+
     def test_missing_file(self):
         self.assertEqual(dr.load_calibration(dr.Path("/nonexistent/x.json")), {})
 
