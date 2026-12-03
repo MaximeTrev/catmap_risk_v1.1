@@ -49,6 +49,11 @@ OL_ASSET = "OpenLandMap/SOL/SOL_CLAY-WFRACTION_USDA-3A1A1A_M/v02"             # 
 OL_DEPTHS = {"b0": 0, "b10": 10, "b30": 30, "b60": 60, "b100": 100, "b200": 200}
 SG_ASSET = "projects/soilgrids-isric/clay_mean"                               # g/kg ; noms de bandes non documentés : lus par expression régulière
 DEM_ASSET = "COPERNICUS/DEM/GLO30"
+GEM_ASSET = "projects/climate-and-sustainability/assets/gem-15_v1"          # Google GEM-15 (expérimental) : bande « dtm » (terrain nu, 15 m) ; 60°S–84°N, hors Russie, Chine, Mongolie, Groenland, Antarctique
+META_ASSET = "projects/sat-io/open-datasets/facebook/meta-canopy-height"      # Meta et WRI, hauteur de canopée à 1 m (catalogue communautaire) ; nom de bande lu à l'exécution
+SLOPE_SOURCES = {"glo30": "Copernicus GLO-30 (30 m, surface)", "gem15": "Google GEM-15 terrain (15 m), GLO-30 hors couverture"}
+TREE_SOURCES = {"worldcover": "ESA WorldCover (10 m, part d'arbres)", "meta": "Meta et WRI : hauteur de canopée (1 m)"}
+CANOPY_H = (3, 6, 10, 15, 20, 25, 30)          # classes de hauteur (m) : un arbre d'au moins h m est « à proximité » s'il est à moins de k × h m
 CLAY_SOURCES = {"ol": "OpenLandMap (250 m, % kg/kg)", "sg": "SoilGrids 2.0 (250 m, g/kg)", "mean": "Moyenne des deux"}
 CLAY_THRESHOLDS = (20.0, 27.0, 40.0)         # % : repères de texture USDA (sablo-argileux ≥ 20, argilo-limoneux ≥ 27, argileux ≥ 40) ; à calibrer
 BRGM_LABELS = {0: "nulle", 1: "faible", 2: "moyenne", 3: "forte"}
@@ -278,10 +283,18 @@ def _optional(ee, build):
         return None
 
 
-def _static_layers(ee):
-    """(image, jeux lus) : argile OpenLandMap, argile SoilGrids, pente GLO-30 ; chaque jeu illisible est écarté."""
+def _slope_image(ee, source: str = "glo30"):
+    glo = ee.Terrain.slope(ee.ImageCollection(DEM_ASSET).select("DEM").mosaic().setDefaultProjection(ee.Projection("EPSG:4326").atScale(30))).rename("slope")
+    if source != "gem15":
+        return glo
+    gem = ee.ImageCollection(GEM_ASSET).select("dtm").mosaic().setDefaultProjection(ee.Projection("EPSG:4326").atScale(15))
+    return ee.Terrain.slope(gem).rename("slope").unmask(glo).rename("slope")        # trous et zones non couvertes : repli sur GLO-30
+
+
+def _static_layers(ee, slope_src: str = "glo30"):
+    """(image, jeux lus) : argile OpenLandMap, argile SoilGrids, pente (GLO-30 ou GEM-15) ; chaque jeu illisible est écarté."""
     got, ok = [], {}
-    dem = lambda: ee.Terrain.slope(ee.ImageCollection(DEM_ASSET).select("DEM").mosaic().setDefaultProjection(ee.Projection("EPSG:4326").atScale(30))).rename("slope")  # noqa: E731
+    dem = lambda: _slope_image(ee, slope_src)  # noqa: E731
     for k, b in (("clay_ol", lambda: _ol_image(ee)), ("clay_sg", lambda: _sg_image(ee)), ("slope", dem)):
         img = _optional(ee, b)
         ok[k] = img is not None
@@ -290,15 +303,38 @@ def _static_layers(ee):
     return (ee.Image.cat(got) if got else None), ok
 
 
-def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float) -> dict:
+def _meta_trees(ee, pts: list, k: float) -> dict:
+    """Arbre à proximité d'après la hauteur de canopée à 1 m : 1 si un arbre d'au moins h m (h dans CANOPY_H) se trouve à moins de k × h m, sinon 0."""
+    canopy = ee.ImageCollection(META_ASSET).mosaic()
+    canopy = canopy.select([0])
+    feats = [ee.Feature(ee.Geometry.Point([lo, la]).buffer(float(k) * h), {"k": int(i), "h": h}) for i, lo, la in pts for h in CANOPY_H]
+
+    def per(f):
+        m = canopy.gte(ee.Number(f.get("h")))
+        v = m.reduceRegion(ee.Reducer.max(), f.geometry(), scale=1, maxPixels=int(1e8), tileScale=4).values().get(0)
+        return ee.Feature(None, {"k": f.get("k"), "flag": v})
+    res = ee.FeatureCollection(feats).map(per).getInfo()
+    out = {int(i): 0.0 for i, _, _ in pts}
+    for f in res.get("features", []):
+        pr = f.get("properties", {})
+        if pr.get("flag"):
+            out[int(pr["k"])] = 1.0
+    return out
+
+
+def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float, tree_src: str = "worldcover", tree_k: float = 1.0, scale: float = 30) -> dict:
     out = {int(k): {} for k, _, _ in pts}
     if layers is not None:
         names = [k for k in ("clay_ol", "clay_sg", "slope") if ok.get(k)]
         feats = [ee.Feature(ee.Geometry.Point([lo, la]), {"k": int(k)}) for k, lo, la in pts]
-        res = layers.select(names).reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.first().forEach(names), scale=30).getInfo()
+        res = layers.select(names).reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.first().forEach(names), scale=scale).getInfo()
         for f in res.get("features", []):
             pr = f.get("properties", {})
             out[int(pr["k"])].update({n: pr.get(n) for n in names})
+    if tree_src == "meta":
+        for i, v in _meta_trees(ee, pts, tree_k).items():
+            out[i]["tree"] = v
+        return out
     tree = ee.ImageCollection(rs.WORLDCOVER_ASSET).first().select("Map").eq(TREE_CLASS).rename("tree")
     feats = [ee.Feature(ee.Geometry.Point([lo, la]).buffer(tree_r), {"k": int(k)}) for k, lo, la in pts]
     res = tree.reduceRegions(collection=ee.FeatureCollection(feats), reducer=ee.Reducer.mean(), scale=10).getInfo()
@@ -312,8 +348,10 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
              depth: str = "deep", k: int = 3, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
              clay_thr: tuple = CLAY_THRESHOLDS, tree_h: float = TREE_H_DEFAULT, tree_factor: float = 1.0, tree_share: float = TREE_MIN_SHARE,
              slope_thr: float = SLOPE_DEG_DEFAULT, on_progress: Optional[Callable[[int, int], None]] = None, chunk: int = CHUNK,
-             workers: int = WORKERS) -> tuple[pd.DataFrame, dict]:
+             workers: int = WORKERS, tree_src: str = "worldcover", slope_src: str = "glo30") -> tuple[pd.DataFrame, dict]:
     periods = list(periods or rf.RETURN_PERIODS)
+    if tree_src not in TREE_SOURCES or slope_src not in SLOPE_SOURCES:
+        raise ValueError("source d'arbres ou de pente inconnue.")
     if depth not in DEPTHS or clay_source not in CLAY_SOURCES or not indexes or not inds:
         raise ValueError("paramètre inconnu (profondeur, source d'argile, indice ou indicateur).")
     if any(i not in INDEXES for i in indexes) or any(i not in INDICATORS for i in inds):
@@ -327,7 +365,11 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     valid = np.isfinite(lat) & np.isfinite(lon) & (abs(lat) <= 90) & (abs(lon) <= 180)
     ch.init_ee(ee_project, ee_account)
     ee = ch._ee()
-    static, ok = _static_layers(ee)
+    static, ok = _static_layers(ee, slope_src)
+    if slope_src == "gem15" and _optional(ee, lambda: ee.ImageCollection(GEM_ASSET).select("dtm").mosaic()) is None:
+        raise ValueError("GEM-15 illisible dans Earth Engine (accès au jeu projects/climate-and-sustainability/assets/gem-15_v1 ?) : choisissez GLO-30.")
+    if tree_src == "meta" and _optional(ee, lambda: ee.ImageCollection(META_ASSET).mosaic().select([0])) is None:
+        raise ValueError("Hauteur de canopée Meta illisible dans Earth Engine (jeu projects/sat-io/open-datasets/facebook/meta-canopy-height) : choisissez WorldCover.")
     keys: dict = {}
     for i in np.nonzero(valid)[0]:
         keys.setdefault((round(float(lat[i]), 4), round(float(lon[i]), 4)), []).append(int(i))
@@ -342,7 +384,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
 
     def one(b):
         t, s = _fetch_series(ee, b, DEPTHS[depth], START_YEAR, END_YEAR)
-        return t, s, _fetch_static(ee, b, static, ok, tree_r)
+        return t, s, _fetch_static(ee, b, static, ok, tree_r, tree_src, float(tree_factor), 15 if slope_src == "gem15" else 30)
 
     def work(b):
         """Lot entier ; en cas d'échec, repli par morceaux de 10 puis un par un (limite de taille ou de mémoire Earth Engine)."""
@@ -465,6 +507,16 @@ def diagnose(ee_project: Optional[str], ee_account) -> list:
             add("bandes SoilGrids", True, ", ".join(map(str, ee.Image(SG_ASSET).bandNames().getInfo())))
         except Exception as e:                                  # noqa: BLE001
             add("bandes SoilGrids", False, f"{type(e).__name__}: {str(e)[:120]}")
+        for lab, asset, mk in (("pente GEM-15 (expérimental)", GEM_ASSET, lambda: ee.ImageCollection(GEM_ASSET).select("dtm").mosaic()),
+                               ("hauteur de canopée Meta (1 m)", META_ASSET, lambda: ee.ImageCollection(META_ASSET).mosaic().select([0]))):
+            img = _optional(ee, mk)
+            det = asset
+            if img is not None and "Meta" in lab:
+                try:
+                    det += " ; bande : " + str(ee.ImageCollection(META_ASSET).first().bandNames().getInfo())
+                except Exception:                               # noqa: BLE001
+                    pass
+            add(f"jeu {lab}", img is not None, det if img is not None else f"illisible ({asset}) : option indisponible")
         places = {"Beauce": (48.2, 1.8), "Sud de Toulouse (point en zone boisée)": (43.45, 1.35), "Sahara": (25.0, 10.0)}
         pts = [(i, lo, la) for i, (la, lo) in enumerate(places.values())]
         st_ = _fetch_static(ee, pts, layers, ok, 15.0)
