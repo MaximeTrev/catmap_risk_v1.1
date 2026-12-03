@@ -95,3 +95,35 @@ class T2(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRisk(unittest.TestCase):
+    def test_alea_cross(self):
+        a = rga.alea_class([0.0, -1.0, -1.6, -2.5, np.nan])
+        self.assertEqual(list(a[:4]), [0, 1, 2, 3])
+        self.assertTrue(np.isnan(a[4]))
+        c = rga.cross([3, 3, 1, 2], [0, 1, 3, 3])
+        self.assertEqual(list(c), [0, 1, 1, 2])
+
+    def test_risk_nofit_and_bonus(self):
+        df = pd.DataFrame({"cls": [3, 3, 0]})
+        r = rga.risk(df, "nofit", None, "ol", "cls", [-2.5, -0.5, -2.5], "add", [10, 10, 10], [1, 1, 1], 5.0, 0.1)
+        self.assertEqual(list(r["classe"]), [3, 0, 0])
+        self.assertAlmostEqual(r["score"][0], 3.5)
+        self.assertEqual(r["score"][2], 0)
+        with self.assertRaises(ValueError):
+            rga.susceptibility(df, "fit", None, "ol", "cls")
+
+
+class TestClayOnlyFit(unittest.TestCase):
+    def test_fit_report_clay_only(self):
+        rng = np.random.default_rng(5)
+        n = 500
+        clay = rng.uniform(5, 50, n)
+        y = np.clip(np.round((clay - 5) / 15 + rng.normal(0, .5, n)), 0, 3).astype(int)
+        df = pd.DataFrame({"lat": rng.uniform(43, 48, n), "lon": rng.uniform(-1, 5, n), "clay_ol": clay, "clay_sg": clay, "tree": 0.0, "slope": 0.0, "classe": y})
+        rep = rga.fit_report(df, "ol", None, "niveau", "none", "parts", 5.0, 0.1)
+        self.assertTrue(rep["verdict"])
+        su = rga.susceptibility(df, "fit", rep, "ol", None)
+        self.assertEqual(len(su), n)
+        self.assertGreater(np.corrcoef(su, y)[0, 1], 0.5)
