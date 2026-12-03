@@ -65,23 +65,23 @@ if __name__ == "__main__":
 
 
 class TRga(unittest.TestCase):
-    def test_nearest_model(self):
+    def test_observed_risk(self):
         import pandas as pd
-        from catmap import drought as dg, rga
-        rng = np.random.default_rng(3)
-        n = 600
-        clay = rng.uniform(5, 50, n)
-        sev = rng.uniform(0, 2, n)
-        y = np.clip(np.round((clay - 5) / 15 + sev * 0.6 + rng.normal(0, .4, n)), 0, 3).astype(int)
-        df = pd.DataFrame({"lat": rng.uniform(43, 48, n), "lon": rng.uniform(-1, 5, n), "clay_ol": clay, "clay_sg": clay, "tree": 0.0, "slope": 0.0,
-                           "classe": y, dg.col("niveau", "sswi", 10): -sev})
-        rep = rga.fit_report(df, "ol", dg.col("niveau", "sswi", 10), "niveau", "add", "parts", 5.0, 0.1)
-        res = pd.DataFrame({sd.col("niveau", "sswi"): [-0.2, -1.8, -1.0], sd.col("niveau", "sswi", "rp"): [2.0, 40.0, 9.0], dg.COLS["clay_ol"]: [10, 45, 30], dg.COLS["clay_sg"]: [10, 45, 30],
-                            dg.COLS["tree"]: [0, 0, 0], dg.COLS["slope"]: [0, 0, 0]})
-        out, msg = sd.rga_by_nearest(res, {10: rep, 50: rep}, ("ol", "niveau", "sswi", True, "add", "parts", 5.0, 0.1), "niveau", "sswi", "add")
+        from catmap import drought as dg
+        res = pd.DataFrame({sd.col("niveau", "sswi"): [-0.2, -1.8, -2.4], dg.COLS["clay_ol"]: [10, 45, 45], dg.COLS["clay_sg"]: [10, 45, 45],
+                            dg.COLS["tree"]: [0, 1, 0], dg.COLS["slope"]: [0, 9, 0]})
+        out, msg = sd.rga_observed(res, "nofit", None, "ol", "add", 5.0, 0.1, "niveau", "sswi")
         self.assertEqual(msg, "")
-        c = out["scenario_rga_classe"].to_numpy(float)
-        self.assertTrue(np.isfinite(c).all())
-        self.assertGreaterEqual(c[1], c[0])
-        _, msg2 = sd.rga_by_nearest(res, {10: rep}, ("ol", "intensite", "sswi", True, "add", "parts", 5.0, 0.1), "niveau", "sswi", "add")
-        self.assertIn("même indicateur", msg2)
+        self.assertEqual(list(out["scenario_rga_alea"]), [0, 2, 3])
+        c = list(out["scenario_rga_classe"])
+        self.assertEqual(c[0], 0)
+        self.assertGreaterEqual(c[2], c[1])
+        self.assertAlmostEqual(out["scenario_rga_score"][1] - c[1], 0.5)
+        _, m2 = sd.rga_observed(res, "nofit", None, "ol", "add", 5.0, 0.1, "intensite", "sswi")
+        self.assertIn("SSWI de niveau", m2)
+        _, m3 = sd.rga_observed(res, "fit", None, "ol", "add", 5.0, 0.1, "niveau", "sswi")
+        self.assertIn("Ajuster", m3)
+
+
+if __name__ == "__main__":
+    unittest.main()
