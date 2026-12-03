@@ -84,6 +84,8 @@ REFS = {
             "Bulletin*, 24(1), 43–69 (indice topographique ln(a / tan β))."],
     "merit": ["Yamazaki, D., et al. (2019). MERIT Hydro: a high-resolution global hydrography map based on latest topography datasets. *Water Resources "
               "Research*, 55, 5053–5073 (altitude et aire drainée amont, 90 m)."],
+    "gem15": ["Batchu, V. V., et al. (2026). *GEM-15 : modèles mondiaux d'élévation de surface et de terrain à 15 m à partir d'imagerie stéréo optique submétrique*. EarthArXiv, doi:10.31223/X55N75 (CC BY 4.0)."],
+    "meta_canopy": ["Tolan, J., et al. (2024). Very high resolution canopy height maps from RGB imagery using self-supervised vision transformer and convolutional decoder trained on aerial lidar. *Remote Sensing of Environment*, 300, 113888."],
     "worldcover": ["Zanaga, D., et al. (2022). *ESA WorldCover 10 m 2021 v200*. doi:10.5281/zenodo.7254221 (CC BY 4.0)."],
     "gcn250": ["Jaafar, H. H., Ahmad, F. A., & El Beyrouthy, N. (2019). GCN250, new global gridded curve numbers for hydrologic modeling and design. "
                "*Scientific Data*, 6, 145 (numéros de courbe SCS à 250 m ; licence CC BY 4.0)."],
@@ -181,6 +183,8 @@ CITES = {
     "usda": ["Soil Survey Division Staff (1993). *Soil Survey Manual*, USDA Handbook 18."],
     "dgaln": ["MEDD / DGALN (2004). *Sécheresse et construction : comment prévenir les désordres dans l'habitat individuel* (plaquette)."],
     "worldcover": REFS["worldcover"],
+    "gem15": REFS["gem15"],
+    "meta_canopy": REFS["meta_canopy"],
     "glo30": ["Copernicus DEM GLO-30 (ESA / Airbus), jeu Earth Engine COPERNICUS/DEM/GLO30."],
 }
 
