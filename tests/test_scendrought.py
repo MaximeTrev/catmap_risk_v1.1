@@ -39,6 +39,17 @@ class T(unittest.TestCase):
                 self.assertGreater(dry["T"], 20, (idx, ind))
                 self.assertGreater(dry["T"], norm["T"], (idx, ind))
 
+    def test_matched_window(self):
+        th, y, m = series()
+        th[(y == 1990) & (m >= 5) & (m <= 8)] -= 0.08
+        from catmap import drought as dg
+        s = dg.sswi(th, m, (y >= 1951) & (y <= 2025), 3)
+        a = sd.annual_intensity_window(s, y, (y >= 1951), list(range(1951, 2026)), 20.0, 4)
+        self.assertEqual(len(a), 75)
+        self.assertEqual(int(np.nanargmax(a)), 1990 - 1951)
+        r = sd.observed(th, y, m, "sswi", "intensite", date(1990, 5, 1), date(1990, 8, 31))
+        self.assertGreater(r["T"], 30)
+
     def test_constant_series(self):
         y = np.repeat(np.arange(1951, 2026), 12)
         m = np.tile(np.arange(1, 13), 75)
