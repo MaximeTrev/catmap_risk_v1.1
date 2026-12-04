@@ -52,6 +52,15 @@ def drop_series(s: np.ndarray, window: int) -> np.ndarray:
     return d
 
 
+def annual_intensity_window(s: np.ndarray, years: np.ndarray, ref: np.ndarray, y_list, pct: float, n: int) -> np.ndarray:
+    """Série annuelle de référence pour une période de n mois : pour chaque année, plus forte somme des écarts sous le percentile sur n mois glissants se terminant cette année-là
+    (même durée que l'événement ; fenêtres incomplètes écartées)."""
+    thr = np.nanpercentile(s[ref], pct)
+    d = pd.Series(np.where(np.isfinite(s), np.maximum(0.0, thr - s), np.nan))
+    roll = d.rolling(int(n), min_periods=int(n)).sum().to_numpy()
+    return np.array([np.nanmax(roll[years == y]) if np.any(np.isfinite(roll[years == y])) else np.nan for y in y_list])
+
+
 def rp_of_value(annual: np.ndarray, ind: str, x: float) -> Optional[float]:
     """Période de retour (ans, entre 1 et 10 000) de la valeur ``x`` : GEV de moments L sur la série annuelle (niveau : on ajuste −x), F = exp(−(1 − k(y − ξ)/α)^(1/k)),
     T = 1/(1 − F). None si moins de 30 années ou série constante."""
@@ -89,7 +98,8 @@ def observed(theta: np.ndarray, years: np.ndarray, months: np.ndarray, idx: str,
         val, ann = float(np.nanmin(s[mask])), dg.annual_level(s, years, ylist)
     elif ind == "intensite":
         thr = np.nanpercentile(s[ref], pct)
-        val, ann = float(np.nansum(np.maximum(0.0, thr - s[mask]))), dg.annual_intensity(s, years, ref, ylist, pct)
+        val = float(np.nansum(np.maximum(0.0, thr - s[mask])))
+        ann = annual_intensity_window(s, years, ref, ylist, pct, int(mask.sum()))
     else:
         d = drop_series(s, window)
         val, ann = float(np.nanmax(d[mask])), dg.annual_variation(s, years, ylist, window)
