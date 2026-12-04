@@ -137,6 +137,34 @@ class TestEstimate(unittest.TestCase):
             self._run(indexes=[])
 
 
+class TestScale(unittest.TestCase):
+    def test_series_once_per_cell_static_per_point(self):
+        n = 300
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame({"lat": 43.0 + rng.uniform(0, 0.08, n), "lon": 1.0 + rng.uniform(0, 0.08, n)})     # 300 bâtiments dans une même maille de 0,1°
+        times = [int(pd.Timestamp(year=int(y), month=int(m), day=1, tz="UTC").timestamp() * 1000) for y, m in zip(YRS, MON)]
+        calls = {"series": 0, "static": 0}
+
+        def fake_series(ee, pts, layers, y0, y1):
+            calls["series"] += len(pts)
+            return times, {k: series() for k, _, _ in pts}
+
+        def fake_static(ee, pts, layers, ok, r, *a, **k):
+            calls["static"] += len(pts)
+            return {k: {"clay_ol": 10.0 + la, "clay_sg": 30.0, "slope": 1.0, "tree": 0.0} for k, lo, la in pts}
+        with mock.patch.object(dr.ch, "init_ee"), mock.patch.object(dr.ch, "_ee", return_value=mock.MagicMock()), \
+                mock.patch.object(dr, "_static_layers", return_value=(None, {"clay_ol": True, "clay_sg": True, "slope": True})), \
+                mock.patch.object(dr, "_fetch_series", side_effect=fake_series), mock.patch.object(dr, "_fetch_static", side_effect=fake_static), \
+                mock.patch.object(dr, "era5_cells", return_value=(["1_1"] * n, "test")):
+            out, s = dr.estimate(d, "lat", "lon", "p", {"x": 1}, ["sswi"], ["niveau"], [10])
+        self.assertEqual(calls["series"], 1)                      # une seule série lue pour la maille
+        self.assertEqual(calls["static"], n)                      # terrain lu pour chaque bâtiment
+        self.assertEqual(s["pixels_uniques"], 1)
+        self.assertGreater(out[dr.COLS["clay_ol"]].nunique(), 250)    # argile propre à chaque point
+        self.assertEqual(out[dr.col("niveau", "sswi", 10)].nunique(), 1)
+        self.assertTrue((out[dr.STATUS] == "ok").all())
+
+
 class TestNationalCalibration(unittest.TestCase):
     def test_sample_bounds(self):
         d = dr.france_sample(200)
