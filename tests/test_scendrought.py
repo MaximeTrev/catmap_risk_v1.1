@@ -71,6 +71,36 @@ class T(unittest.TestCase):
             sd.check_data_period(date(2026, 10, 1), date(2026, 11, 1), ms)
 
 
+class TEstimate(unittest.TestCase):
+    def test_estimate_portfolio_cell_and_point(self):
+        from unittest import mock
+        import pandas as pd
+        from catmap import drought as dg
+        th, y, m = series()
+        th[(y == 1990) & (m >= 4) & (m <= 9)] -= 0.08
+        times = [int(pd.Timestamp(year=int(a), month=int(b), day=1, tz="UTC").timestamp() * 1000) for a, b in zip(y, m)]
+        n = 120
+        rng = np.random.default_rng(1)
+        d = pd.DataFrame({"lat": 43.0 + rng.uniform(0, 0.08, n), "lon": 1.0 + rng.uniform(0, 0.08, n)})
+        calls = {"s": 0, "t": 0}
+
+        def fs(ee, pts, layers, y0, y1):
+            calls["s"] += len(pts)
+            return times, {k: th.copy() for k, _, _ in pts}
+
+        def ft(ee, pts, layers, ok, r, *a, **k):
+            calls["t"] += len(pts)
+            return {k: {"clay_ol": 30.0 + la, "clay_sg": 30.0, "slope": 1.0, "tree": 0.0} for k, lo, la in pts}
+        with mock.patch.object(dg.ch, "init_ee"), mock.patch.object(dg.ch, "_ee", return_value=mock.MagicMock()), \
+                mock.patch.object(dg, "_static_layers", return_value=(None, {})), mock.patch.object(dg, "_fetch_series", side_effect=fs), \
+                mock.patch.object(dg, "_fetch_static", side_effect=ft), mock.patch.object(dg, "era5_cells", return_value=(["a"] * n, "t")):
+            out, s = sd.estimate(d, "lat", "lon", "p", {"x": 1}, date(1990, 4, 1), date(1990, 9, 30), ["sswi"], ["niveau", "intensite"])
+        self.assertEqual(calls, {"s": 1, "t": n})
+        self.assertTrue((out[sd.STATUS] == "ok").all())
+        self.assertGreater(out[sd.col("niveau", "sswi", "rp")].iloc[0], 20)
+        self.assertGreater(out[dg.COLS["clay_ol"]].nunique(), 100)
+
+
 if __name__ == "__main__":
     unittest.main()
 
