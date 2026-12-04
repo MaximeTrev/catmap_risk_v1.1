@@ -86,6 +86,8 @@ REFS = {
               "Research*, 55, 5053–5073 (altitude et aire drainée amont, 90 m)."],
     "gem15": ["Batchu, V. V., et al. (2026). *GEM-15 : modèles mondiaux d'élévation de surface et de terrain à 15 m à partir d'imagerie stéréo optique submétrique*. EarthArXiv, doi:10.31223/X55N75 (CC BY 4.0)."],
     "meta_canopy": ["Tolan, J., et al. (2024). Very high resolution canopy height maps from RGB imagery using self-supervised vision transformer and convolutional decoder trained on aerial lidar. *Remote Sensing of Environment*, 300, 113888."],
+    "ibtracs": ["Knapp, K. R., Kruk, M. C., Levinson, D. H., Diamond, H. J., & Neumann, C. J. (2010). The International Best Track Archive for Climate Stewardship (IBTrACS). *Bulletin of the "
+                "American Meteorological Society*, 91(3), 363–376. Version v04r01 : NOAA National Centers for Environmental Information."],
     "worldcover": ["Zanaga, D., et al. (2022). *ESA WorldCover 10 m 2021 v200*. doi:10.5281/zenodo.7254221 (CC BY 4.0)."],
     "gcn250": ["Jaafar, H. H., Ahmad, F. A., & El Beyrouthy, N. (2019). GCN250, new global gridded curve numbers for hydrologic modeling and design. "
                "*Scientific Data*, 6, 145 (numéros de courbe SCS à 250 m ; licence CC BY 4.0)."],
