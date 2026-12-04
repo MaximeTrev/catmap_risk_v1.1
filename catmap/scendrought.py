@@ -203,24 +203,37 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     batches = [[(j, float(lon[groups[keys[j]][0]]), float(lat[groups[keys[j]][0]])) for j in range(a, min(len(keys), a + chunk))] for a in range(0, len(keys), chunk)]
     series, stat, failed, times_ref, done = {}, {}, {}, [], 0
 
-    def work(b):
-        t, s = dg._fetch_series(ee, b, dg.DEPTHS[depth], dg.START_YEAR, dg.END_YEAR)
-        return t, s, (dg._fetch_static(ee, b, static, ok, dg.TREE_H_DEFAULT) if with_static else {})
+    def one_series(sub):
+        t, s_ = dg._fetch_series(ee, sub, dg.DEPTHS[depth], dg.START_YEAR, dg.END_YEAR)
+        times_ref[:] = times_ref or t
+        return s_
+
+    def one_static(sub):
+        return dg._fetch_static(ee, sub, static, ok, dg.TREE_H_DEFAULT)
+    pkeys: dict = {}                                            # terrain (argile, pente, arbres) lu pour chaque coordonnée, la série une seule fois par maille
+    for i in np.nonzero(valid)[0]:
+        pkeys.setdefault((round(float(lat[i]), 5), round(float(lon[i]), 5)), []).append(int(i))
+    pu = list(pkeys)
+    sb = [[(j, pu[j][1], pu[j][0]) for j in range(a, min(len(pu), a + dg.STATIC_CHUNK))] for a in range(0, len(pu), dg.STATIC_CHUNK)] if with_static else []
+    jobs = [(one_series, b_, "s") for b_ in batches] + [(one_static, b_, "t") for b_ in sb]
+    sfail = {}
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futs = {pool.submit(work, b): b for b in batches}
+        futs = {pool.submit(dg._robust, fn, b_): (b_, kind) for fn, b_, kind in jobs}
         for fu in as_completed(futs):
-            b = futs[fu]
+            b_, kind = futs[fu]
             try:
-                t, s, st_ = fu.result()
-                times_ref = times_ref or t
-                series.update(s)
-                stat.update(st_)
+                got, bad_ = fu.result()
             except Exception as e:                              # noqa: BLE001
-                for kk, _, _ in b:
-                    failed[kk] = f"{type(e).__name__}: {str(e)[:160]}"
+                got, bad_ = {}, {kk: f"{type(e).__name__}: {str(e)[:160]}" for kk, _, _ in b_}
+            if kind == "s":
+                series.update(got)
+                failed.update(bad_)
+            else:
+                stat.update(got)
+                sfail.update(bad_)
             done += 1
             if on_progress:
-                on_progress(done, len(batches))
+                on_progress(done, len(jobs))
     if not times_ref:
         raise ValueError("aucune série ERA5-Land lue : " + (next(iter(failed.values())) if failed else "périmètre vide ?"))
     check_data_period(start, end, times_ref[-1])
@@ -260,11 +273,15 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
             for i in idxs:
                 status[i] = "série constante (désert, glace ?) ou période sans donnée"
             continue
-        s_ = stat.get(j, {})
-        ol, sg_ = rs._num(s_.get("clay_ol")), rs._num(s_.get("clay_sg"))
-        tr, sl = rs._num(s_.get("tree")), rs._num(s_.get("slope"))
-        fill.update({dg.COLS["clay_ol"]: ol, dg.COLS["clay_sg"]: sg_, dg.COLS["tree"]: tr, dg.COLS["slope"]: sl})
         for c_, v in fill.items():
+            for i in idxs:
+                new[c_][i] = v
+    for jp, idxs in enumerate(pkeys.values()):
+        s_ = stat.get(jp)
+        if s_ is None:
+            continue
+        vals = {dg.COLS["clay_ol"]: rs._num(s_.get("clay_ol")), dg.COLS["clay_sg"]: rs._num(s_.get("clay_sg")), dg.COLS["tree"]: rs._num(s_.get("tree")), dg.COLS["slope"]: rs._num(s_.get("slope"))}
+        for c_, v in vals.items():
             for i in idxs:
                 new[c_][i] = v
     for i in range(len(out)):
@@ -273,7 +290,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     for c_, v in new.items():
         out[c_] = v
     out[STATUS] = status
-    return out, {"points": len(out), "mailles": len(keys), "echecs": len(failed), "hors_terre": n_sea, "mois_periode": months_in(start, end),
+    return out, {"points": len(out), "mailles": len(keys), "echecs": len(failed), "hors_terre": n_sea, "mois_periode": months_in(start, end), "terrain_echecs": len(sfail),
                  "dernier_mois": f"{dts[-1]:%m/%Y}"}
 
 
