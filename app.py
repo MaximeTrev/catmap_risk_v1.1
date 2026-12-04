@@ -5512,6 +5512,8 @@ def _secheresse_section():
     m[1].metric("Hors terre / couverture", summ_["hors_terre"])
     m[2].metric("Séries constantes", summ_["constantes"])
     m[3].metric("Lots en échec", summ_["echecs"])
+    if summ_.get("terrain_echecs"):
+        st.warning(f"{summ_['terrain_echecs']} coordonnée(s) sans couches de terrain (argile, pente, arbres) après relance : valeurs vides pour ces points.")
     if summ_.get("echecs"):
         st.error("Première erreur Earth Engine : " + str(summ_.get("erreur") or "non précisée") + " — chaque point en échec porte son message dans la colonne « " + dg.STATUS + " ».")
     ro_ = st.session_state.get("rga_out")
