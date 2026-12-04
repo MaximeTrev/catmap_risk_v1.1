@@ -59,6 +59,7 @@ from catmap import scenario as scn
 from catmap import eventrain as er
 from catmap import scenflood as scf
 from catmap import scendrought as sdr
+from catmap import stormcat as stc
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5591,8 +5592,10 @@ def _scenario_section():
     if kind == "Sécheresse":
         _scenario_drought(d0, d1, per)
         return
+    if kind in ("Tempête", "Ouragan"):
+        _scenario_storm(kind, d0, d1, per)
+        return
     if kind != "Inondation":
-        st.caption(f"Scénario « {kind} » : période et périmètre sont pris en compte ; le calcul de l'aléa de ce type est l'étape suivante (voir le plan).")
         return
     st.markdown("**Inondation**")
     haz = st.multiselect("Aléas à estimer", ["Stagnation (ruissellement)", "Débordement"], default=["Stagnation (ruissellement)", "Débordement"], key="scn_haz")
@@ -5776,6 +5779,96 @@ def _scenario_drought(d0, d1, per) -> None:
             show = "scenario_rga_classe*" if st.radio("Version du risque", ["Normal", "Aggravé (*)"], horizontal=True, key="sdr_ver").startswith("Aggravé") else show
         _results_map(full, lat_c, lon_c, show, "class", f"sdr_map_rga_{show}_{len(full)}", "Risque RGA observé" + (" aggravé (*)" if show.endswith("*") else ""), popup)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(full), "catmap_scenario_secheresse.csv", "text/csv", key="sdr_dl")
+
+
+def _apply_storm(sug: dict) -> None:
+    """Rappel de bouton : fixe période et boîte du scénario avant la réinstanciation des champs."""
+    ss = st.session_state
+    lo = pd.Timestamp("1950-01-01").date()
+    ss["scn_d0"] = max(sug["start"], lo)
+    ss["scn_d1"] = min(sug["end"], pd.Timestamp.today().date())
+    ss["scn_per_mode"] = "Boîte sur une carte"
+    ss["scn_box"] = tuple(sug["bbox"])
+
+
+def _scenario_storm(kind: str, d0, d1, per) -> None:
+    """Tempête / ouragan : recherche d'événements dans le catalogue (période et périmètre), puis proposition de période et de boîte. Le calcul du vent est l'étape suivante."""
+    st.markdown(f"**{kind}**")
+    haz = st.multiselect("Aléas à rejouer", ["Vent", "Pluie (inondation)"], default=["Vent", "Pluie (inondation)"], key="scst_haz")
+    st.caption("Vent et pluie : les deux par défaut ; le calcul du vent est l'étape suivante, la pluie associée peut déjà être rejouée avec « Inondation » sur la même période et le même périmètre.")
+    if kind == "Tempête":
+        st.text_input("Nom de la tempête (facultatif, pour mémoire)", key="scst_name")
+        st.caption("Tempêtes européennes : saisissez la période et le périmètre ci-dessus (catalogue des trajectoires C3S : étape suivante). Les cyclones tropicaux se cherchent avec « Ouragan ».")
+        return
+    _help_line("Catalogue des cyclones tropicaux (IBTrACS)",
+               "**Source** : IBTrACS v04r01 (NOAA / NCEI, domaine public) : jeu Earth Engine `NOAA/IBTrACS/v4` (jusqu'à mai 2024) complété par le fichier récent du NCEI. "
+               "Pistes secondaires (« spur ») écartées ; pistes provisoires conservées. **Vent** : `USA_WIND` (moyenne sur 1 min, nœuds) sinon `WMO_WIND` (moyenne de 1 à 10 min selon l'agence, "
+               "non harmonisée). **Catégorie** : Saffir-Simpson appliquée à tous les bassins (hypothèse CatMap d'homogénéité).\n\n"
+               "**Recherche** : tempêtes dont la piste a un point dans la période et, si un périmètre est choisi, dans sa boîte élargie de 3°. **Période et boîte proposées** : première et dernière "
+               "position ± 1 jour ; emprise de la piste + 3° (≈ 330 km, ordre de grandeur du rayon des vents de 34 nœuds : hypothèse CatMap, pas l'enveloppe réelle).\n\n"
+               "**Limites** : positions toutes les 3 à 6 h ; pas d'extension du vent dans le catalogue. **Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_md("ibtracs"), wide=True, label_style="font-size:.875rem")
+    if st.button("Chercher les cyclones sur la période et le périmètre", key="scst_go"):
+        try:
+            sd_, ed_ = scn.check_period(d0, d1)
+            ee_p, ee_a = _ee_credentials()
+            coast.init_ee(ee_p, ee_a)
+            ee = coast._ee()
+            diag = []
+            with st.spinner("Lecture d'IBTrACS…"):
+                tabs_ = []
+                if sd_ <= pd.Timestamp("2024-05-19").date():
+                    t_ee = stc.ee_points(ee, sd_.year - 1, min(ed_.year, 2024))
+                    tabs_.append(t_ee)
+                    diag.append(f"Earth Engine : {t_ee['sid'].nunique()} tempêtes, {len(t_ee)} points (saisons {sd_.year - 1} à {min(ed_.year, 2024)}).")
+                if ed_ >= pd.Timestamp("2023-06-01").date():
+                    t_rc, src = stc.fetch_recent()
+                    if t_rc is None:
+                        diag.append("Fichier récent NCEI indisponible : " + src)
+                    else:
+                        tabs_.append(t_rc)
+                        diag.append(f"NCEI récent : {t_rc['sid'].nunique()} tempêtes ({src}).")
+                pts = stc.merge(*tabs_)
+            bb = None
+            if not per.validate():
+                bb = per.bbox
+                if bb is None:
+                    b = scn.ee_region(per, ee).bounds().getInfo()["coordinates"][0]
+                    bb = (min(p[1] for p in b), min(p[0] for p in b), max(p[1] for p in b), max(p[0] for p in b))
+            cat = stc.catalogue(pts, sd_, ed_, bb, margin_deg=3.0)
+            st.session_state["scst"] = {"pts": pts, "cat": cat, "diag": diag, "bb": bb}
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Catalogue : {type(e).__name__} : {str(e)[:300]}")
+    r = st.session_state.get("scst")
+    if not r:
+        return
+    for d_ in r["diag"]:
+        st.caption(d_)
+    cat = r["cat"]
+    if cat.empty:
+        st.caption("Aucun cyclone sur cette période" + (" et ce périmètre." if r["bb"] else ". Choisissez un périmètre pour filtrer, ou changez la période."))
+        return
+    _stretch(st.dataframe, cat, hide_index=True)
+    labels = {sid_: f"{nom} ({deb}, {bas}, {'—' if pd.isna(v) else int(v)} nœuds)" for sid_, nom, deb, bas, v in zip(cat["sid"], cat["nom"], cat["début"], cat["bassin"], cat["vent max (nœuds)"])}
+    sid = st.selectbox("Événement", list(labels), format_func=lambda k: labels[k], key="scst_sid")
+    try:
+        sug = stc.suggest(r["pts"], sid)
+    except ValueError as e:
+        st.warning(str(e))
+        return
+    g = r["pts"][r["pts"]["sid"] == sid]
+    try:
+        ee_p, ee_a = _ee_credentials()
+        coast.init_ee(ee_p, ee_a)
+        ctry = stc.touched_countries(coast._ee(), g["lat"], g["lon"])
+        st.caption("Secteurs touchés : bassin " + sug["basin"] + " ; " + scn.affected_text(ctry))
+    except Exception as e:                                          # noqa: BLE001
+        st.caption(f"Bassin {sug['basin']} ; pays touchés indisponibles ({type(e).__name__}).")
+    s_, w_, n_, e_ = sug["bbox"]
+    st.caption(f"Proposé : du {sug['start']} au {sug['end']} ; boîte sud {s_:.1f}°, ouest {w_:.1f}°, nord {n_:.1f}°, est {e_:.1f}°.")
+    if sug["start"] < pd.Timestamp("1950-01-01").date():
+        st.warning("Avant 1950 : ERA5-Land ne couvre pas cette période.")
+    st.button("Utiliser la période et la boîte de cet événement", key="scst_use", on_click=_apply_storm, args=(sug,))
 
 
 def _scenario_flood_dashboard(r: dict) -> None:
