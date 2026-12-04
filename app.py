@@ -60,6 +60,7 @@ from catmap import eventrain as er
 from catmap import scenflood as scf
 from catmap import scendrought as sdr
 from catmap import stormcat as stc
+from catmap import eventwind as ew
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5795,10 +5796,107 @@ def _apply_storm(sug: dict) -> None:
 
 
 def _scenario_storm(kind: str, d0, d1, per) -> None:
-    """Tempête / ouragan : recherche d'événements dans le catalogue (période et périmètre), puis proposition de période et de boîte. Le calcul du vent est l'étape suivante."""
+    """Tempête / ouragan : catalogue d'événements, puis vent de l'événement (enveloppe horaire, période de retour) ; la pluie associée se rejoue avec « Inondation »."""
     st.markdown(f"**{kind}**")
     haz = st.multiselect("Aléas à rejouer", ["Vent", "Pluie (inondation)"], default=["Vent", "Pluie (inondation)"], key="scst_haz")
-    st.caption("Vent et pluie : les deux par défaut ; le calcul du vent est l'étape suivante, la pluie associée peut déjà être rejouée avec « Inondation » sur la même période et le même périmètre.")
+    if "Pluie (inondation)" in haz:
+        st.caption("Pluie associée : rejouez-la avec « Inondation » sur la même période et le même périmètre (liaison directe : étape suivante).")
+    _storm_catalogue(kind, d0, d1, per)
+    if "Vent" in haz:
+        _scenario_wind(d0, d1, per)
+
+
+def _scenario_wind(d0, d1, per) -> None:
+    """Vent de l'événement : enveloppe (maximum horaire de la vitesse à 10 m sur la période), période de retour par maille (GEV 1951-2025), tableau de bord et portefeuille."""
+    st.markdown("**Vent de l'événement**")
+    _help_line("Méthode : vent et période de retour",
+               "**Données** : ERA5-Land horaire (≈ 11 km, 1950-aujourd'hui), vitesse du vent à 10 m = √(u² + v²), un pas par heure. **Enveloppe de l'événement** : maximum, sur **tous les pas "
+               "horaires** de la période, de la vitesse en chaque maille (pas seulement le passage de l'œil). **Période de retour** : cette valeur comparée à la loi GEV (moments L) ajustée "
+               "sur les 75 maxima annuels 1951-2025 de la vitesse horaire, exportés une fois dans votre projet Earth Engine ; bornée à 10 000 ans.\n\n"
+               "**Hypothèses** : maxima annuels indépendants et stationnaires ; la durée de comparaison est l'heure (même pas que les données). **Limites** : " + ew.HELP_LIMITS +
+               " Une rafale réelle dépasse le vent moyen horaire ; le calcul des dommages au vent n'est pas encore relié.\n\n"
+               "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
+               + refs_themes(("Données", ["era5land"]), ("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+    with st.expander("Option Earth Engine : export unique des maxima annuels de vent (900 tâches) puis des paramètres GEV"):
+        st.caption("Étape 1 : un export par mois (1951-2025) du maximum horaire de la vitesse. Étape 2, quand les 75 années sont complètes : paramètres GEV en 12 tuiles. Les tâches tournent sur "
+                   "les serveurs Earth Engine, application fermée ; suivez-les dans le gestionnaire de tâches.")
+        w1, w2, w3, w4 = st.columns(4)
+        if w1.button("Lancer les exports mensuels", key="scw_m"):
+            ee_p, ee_a = _ee_credentials()
+            bar = st.progress(0.0)
+            try:
+                rows = ew.submit_months(ee_p, ee_a, list(range(ew.START_YEAR, ew.END_YEAR + 1)), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                tot = sum(r["n"] for r in rows)
+                st.success(f"{tot} tâche(s) soumise(s)." + (" Relancez plus tard pour les mois restants (file limitée)." if any(r["reste"] for r in rows) else ""))
+                st.session_state["scw_rows"] = rows
+            except Exception as e:                                  # noqa: BLE001
+                st.error(f"Export : {type(e).__name__} : {str(e)[:250]}")
+            bar.empty()
+        if w2.button("État des exports", key="scw_s"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                stt = ew.status(ee_p, ee_a)
+                st.session_state["scw_status"] = stt
+            except Exception as e:                                  # noqa: BLE001
+                st.error(f"État : {type(e).__name__} : {str(e)[:250]}")
+        if w3.button("Lancer l'export des paramètres GEV", key="scw_g"):
+            ee_p, ee_a = _ee_credentials()
+            try:
+                stt = ew.status(ee_p, ee_a)
+                started = ew.submit_gev_export(ee_p, ee_a, stt["annees_completes"])
+                st.success(f"{len(started)} tâche(s) lancée(s) sur {len(stt['annees_completes'])} années." if started else "Toutes les tuiles existent déjà.")
+            except Exception as e:                                  # noqa: BLE001
+                st.error(f"Export GEV : {type(e).__name__} : {str(e)[:250]}")
+        if w4.button("Diagnostic du vent", key="scw_d"):
+            ee_p, ee_a = _ee_credentials()
+            with st.spinner("Diagnostic…"):
+                st.session_state["scw_diag"] = ew.diagnose(ee_p, ee_a)
+        stt = st.session_state.get("scw_status")
+        if stt:
+            st.caption(f"{stt['mois']} mois exportés sur 900 ; {len(stt['annees_completes'])} années complètes ; {stt['actives']} tâche(s) active(s) ; tuiles GEV : {stt['tuiles_gev']} / 12 ; "
+                       f"{len(stt['echecs'])} tâche(s) en échec" + (" (ex. : " + next(iter(stt["echecs"].values()))[:150] + ")" if stt["echecs"] else "") + ".")
+        if st.session_state.get("scw_diag"):
+            _stretch(st.dataframe, pd.DataFrame(st.session_state["scw_diag"]), hide_index=True)
+    if st.button("Calculer le vent de l'événement", key="scw_go"):
+        try:
+            sd, ed = scn.check_period(d0, d1)
+            if (ed - sd).days > 31:
+                st.warning("Période de plus de 31 jours : le calcul sera long ; privilégiez l'épisode.")
+            ee_p, ee_a = _ee_credentials()
+            coast.init_ee(ee_p, ee_a)
+            ee = coast._ee()
+            region = scn.ee_region(per, ee)
+            with st.spinner("Enveloppe horaire du vent et périodes de retour par maille…"):
+                img = ew.event_rp_image(ee, ee_p, sd, ed)
+                h, summ, ctry = er.dashboard(ee, img.select("T"), region)
+                vmax = img.select("V").reduceRegion(ee.Reducer.max(), region, ew.rf.SCALE_M, maxPixels=int(1e13), tileScale=8).getInfo().get("V")
+            st.session_state["scn_wind"] = {"h": h, "summ": summ, "ctry": ctry, "vmax": vmax, "dates": (str(sd), str(ed))}
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Vent : {type(e).__name__} : {str(e)[:300]}")
+    r = st.session_state.get("scn_wind")
+    if r:
+        if r.get("vmax") is not None:
+            st.markdown(f"Vent moyen horaire maximal sur le périmètre : **{r['vmax']:.1f} m/s** ({3.6 * r['vmax']:.0f} km/h).")
+        _scenario_flood_dashboard(r)
+    st.markdown("**Portefeuille : vent de l'événement**")
+    df, lat_c, lon_c, name = _points_input("scw_p")
+    if df is not None and st.button("Estimer le vent aux points", key="scw_pgo"):
+        try:
+            sd, ed = scn.check_period(d0, d1)
+            ee_p, ee_a = _ee_credentials()
+            coast.init_ee(ee_p, ee_a)
+            with st.spinner("Lecture du vent de l'événement aux points…"):
+                st.session_state["scw_pres"] = ew.sample_points(coast._ee(), df, lat_c, lon_c, ee_p, sd, ed)
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Vent aux points : {type(e).__name__} : {str(e)[:300]}")
+    pr = st.session_state.get("scw_pres")
+    if pr is not None:
+        _cross_table(pr, ["scenario_vent_max_ms", "scenario_vent_T"], pr["scenario_vent_statut"] == "ok", "scw_tbl", "Seulement les points calculés")
+        st.download_button("Télécharger (CSV)", _csv_bytes(pr), "catmap_scenario_vent.csv", "text/csv", key="scw_dl")
+
+
+def _storm_catalogue(kind: str, d0, d1, per) -> None:
+    """Recherche d'événements dans le catalogue (période et périmètre), puis proposition de période et de boîte."""
     if kind == "Tempête":
         st.text_input("Nom de la tempête (facultatif, pour mémoire)", key="scst_name")
         st.caption("Tempêtes européennes : saisissez la période et le périmètre ci-dessus (catalogue des trajectoires C3S : étape suivante). Les cyclones tropicaux se cherchent avec « Ouragan ».")
