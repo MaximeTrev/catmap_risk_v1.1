@@ -5660,8 +5660,9 @@ def _scenario_drought(d0, d1, per) -> None:
                "**Indicateur observé sur la période** : *niveau* = minimum de l'indice ; *intensité* = somme des écarts sous le percentile de référence ; *variation* = chute maximale "
                "sur la fenêtre glissante. **Période de retour** : valeur observée comparée à la loi GEV (moments L) ajustée sur la série annuelle 1951-2025 du même indicateur, comme dans "
                "l'onglet Sécheresse ; bornée à 10 000 ans.\n\n"
-               "**Hypothèses** : la série annuelle (12 mois) sert de référence pour une période de n mois ; une période très différente de 12 mois pour l'intensité donne une période de retour "
-               "peu comparable ; maxima annuels indépendants et stationnaires.\n\n"
+               "**Historique** : toute la série 1951-2025 de la maille est lue (900 mois). Pour l'intensité, la référence est, pour chaque année, la plus forte somme sur **n mois glissants** (n = durée de la "
+               "période) : même durée que l'événement. Niveau et variation ne dépendent pas de la durée. **Hypothèses** : maxima annuels indépendants et stationnaires ; fenêtres de toute saison "
+               "(pas de saisonnalité).\n\n"
                "**Risque RGA observé** : susceptibilité (argile, calibrée ou non sur le BRGM) × aléa (classe du SSWI de niveau observé : modéré ≤ −1, sévère ≤ −1,5, extrême ≤ −2, McKee et al.), "
                "minimum des deux (hypothèse CatMap), puis +0,2 pente et +0,3 arbre. **Limites** : réanalyse ≈ 11 km, pas de taux de dommage pour la sécheresse.\n\n"
                "**Conditions** : Earth Engine en utilisation non commerciale au regard de l'abonnement.\n\n"
@@ -5670,8 +5671,8 @@ def _scenario_drought(d0, d1, per) -> None:
     c1, c2 = st.columns(2)
     idx = c1.selectbox("Indice", list(dg.INDEXES), index=1, key="sdr_idx", format_func=lambda k: dg.INDEXES[k])
     ind = c2.selectbox("Indicateur", list(dg.INDICATORS), key="sdr_ind", format_func=lambda k: dg.INDICATORS[k])
-    if ind == "intensite" and nm != 12:
-        st.warning(f"Intensité : la référence est annuelle (12 mois) et la période fait {nm} mois ; la période de retour est à lire avec prudence.")
+    if ind == "intensite":
+        st.caption(f"Intensité : la période de retour compare la somme sur {nm} mois à la plus forte somme sur {nm} mois glissants de chaque année 1951-2025 (même durée).")
     c3, c4 = st.columns(2)
     depth = _select_help("Couches de sol", "Couches ERA5-Land moyennées ; les sinistres sont mieux liés aux couches profondes.", list(dg.DEPTHS), key="sdr_depth",
                          format_func=lambda k: dg.DEPTH_LABEL[k])
