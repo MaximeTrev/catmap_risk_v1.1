@@ -64,6 +64,7 @@ TREE_H_DEFAULT = 15.0
 TREE_MIN_SHARE = 0.10
 SLOPE_DEG_DEFAULT = 5.0
 CHUNK, WORKERS = 40, 4
+STATIC_CHUNK = 200                                  # points par requête pour les couches du terrain (argile, pente, arbres)
 CALIB_FILE = Path(__file__).resolve().parent.parent / "data" / "drought" / "clay_calibration.json"
 CALIB_LEGACY = Path(__file__).resolve().parent.parent / "data" / "clay_calibration.json"      # ancien emplacement, lu s'il n'y a rien dans data/drought/
 FRANCE_BBOX = (41.3, 51.1, -5.2, 9.6)          # sud, nord, ouest, est (métropole) : les points hors de France ou en mer n'ont pas de classe BRGM et sont écartés
@@ -344,6 +345,30 @@ def _fetch_static(ee, pts: list, layers, ok: dict, tree_r: float, tree_src: str 
     return out
 
 
+def _robust(one, b: list):
+    """Exécute ``one(lot)`` (renvoie un dict clé -> valeur) ; en cas d'échec, repli par morceaux de 10 puis un par un. Renvoie (résultats, {clé: erreur})."""
+    try:
+        return one(b), {}
+    except Exception as e0:                                     # noqa: BLE001
+        last = f"{type(e0).__name__}: {str(e0)[:160]}"
+        if len(b) == 1:
+            return {}, {b[0][0]: last}
+        got: dict = {}
+        for size in (10, 1):
+            bad = []
+            for a in range(0, len(b), size):
+                sub = b[a:a + size]
+                try:
+                    got.update(one(sub))
+                except Exception as e1:                         # noqa: BLE001
+                    last = f"{type(e1).__name__}: {str(e1)[:160]}"
+                    bad += sub
+            b = bad
+            if not b:
+                break
+        return got, {x[0]: last for x in b}
+
+
 def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[str], ee_account, indexes: list, inds: list, periods: Optional[list] = None,
              depth: str = "deep", k: int = 3, pct: float = 20.0, window: int = 12, clay_source: str = "ol",
              clay_thr: tuple = CLAY_THRESHOLDS, tree_h: float = TREE_H_DEFAULT, tree_factor: float = 1.0, tree_share: float = TREE_MIN_SHARE,
@@ -370,62 +395,49 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         raise ValueError("GEM-15 illisible dans Earth Engine (accès au jeu projects/climate-and-sustainability/assets/gem-15_v1 ?) : choisissez GLO-30.")
     if tree_src == "meta" and _optional(ee, lambda: ee.ImageCollection(META_ASSET).mosaic().select([0])) is None:
         raise ValueError("Hauteur de canopée Meta illisible dans Earth Engine (jeu projects/sat-io/open-datasets/facebook/meta-canopy-height) : choisissez WorldCover.")
-    keys: dict = {}
-    for i in np.nonzero(valid)[0]:
-        keys.setdefault((round(float(lat[i]), 4), round(float(lon[i]), 4)), []).append(int(i))
+    vi = np.nonzero(valid)[0]
+    cell_id, _orig = era5_cells(ee_project, ee_account, lat[vi], lon[vi])
+    keys: dict = {}                                            # maille ERA5-Land -> points : la série (900 mois) est lue UNE fois par maille
+    for i, c_id in zip(vi, cell_id):
+        keys.setdefault(c_id, []).append(int(i))
     uniq = list(keys)
-    batches = [[(j, uniq[j][1], uniq[j][0]) for j in range(a, min(len(uniq), a + chunk))] for a in range(0, len(uniq), chunk)]
+    rep_pt = {j: (float(lon[keys[c_id][0]]), float(lat[keys[c_id][0]])) for j, c_id in enumerate(uniq)}
+    batches = [[(j, rep_pt[j][0], rep_pt[j][1]) for j in range(a, min(len(uniq), a + chunk))] for a in range(0, len(uniq), chunk)]
+    pkeys: dict = {}                                           # coordonnées uniques -> points : couches du terrain (argile 250 m, pente, arbres) lues pour chaque point
+    for i in vi:
+        pkeys.setdefault((round(float(lat[i]), 5), round(float(lon[i]), 5)), []).append(int(i))
+    pu = list(pkeys)
+    sch = 40 if tree_src == "meta" else STATIC_CHUNK
+    sbatches = [[(j, pu[j][1], pu[j][0]) for j in range(a, min(len(pu), a + sch))] for a in range(0, len(pu), sch)]
     tree_r = float(tree_h) * float(tree_factor)
     series: dict = {}
     stat: dict = {}
     failed: dict = {}
+    sfailed: dict = {}
     times_ref: list = []
-    done = 0
+    done, total = 0, len(batches) + len(sbatches)
 
-    def one(b):
-        t, s = _fetch_series(ee, b, DEPTHS[depth], START_YEAR, END_YEAR)
-        return t, s, _fetch_static(ee, b, static, ok, tree_r, tree_src, float(tree_factor), 15 if slope_src == "gem15" else 30)
+    def one_series(sub):
+        t, s_ = _fetch_series(ee, sub, DEPTHS[depth], START_YEAR, END_YEAR)
+        times_ref[:] = times_ref or t
+        return s_
 
-    def work(b):
-        """Lot entier ; en cas d'échec, repli par morceaux de 10 puis un par un (limite de taille ou de mémoire Earth Engine)."""
-        try:
-            return (*one(b), {})
-        except Exception as e0:                                 # noqa: BLE001
-            if len(b) == 1:
-                return [], {}, {}, {b[0][0]: f"{type(e0).__name__}: {str(e0)[:160]}"}
-            t_, s_, st_, last = [], {}, {}, f"{type(e0).__name__}: {str(e0)[:160]}"
-            for size in (10, 1):
-                bad = []
-                for a in range(0, len(b), size):
-                    sub = b[a:a + size]
-                    try:
-                        t1, s1, k1 = one(sub)
-                        t_ = t_ or t1
-                        s_.update(s1)
-                        st_.update(k1)
-                    except Exception as e1:                     # noqa: BLE001
-                        last = f"{type(e1).__name__}: {str(e1)[:160]}"
-                        bad += sub
-                b = bad
-                if not b:
-                    break
-            return t_, s_, st_, {x[0]: last for x in b}
+    def one_static(sub):
+        return _fetch_static(ee, sub, static, ok, tree_r, tree_src, float(tree_factor), 15 if slope_src == "gem15" else 30)
+    jobs = [(one_series, b, "s") for b in batches] + [(one_static, b, "t") for b in sbatches]
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futs = {pool.submit(work, b): b for b in batches}
+        futs = {pool.submit(_robust, fn, b): (b, kind) for fn, b, kind in jobs}
         for fu in as_completed(futs):
-            b = futs[fu]
+            b, kind = futs[fu]
             try:
-                t, s, st_, bad_ = fu.result()
-                times_ref = times_ref or t
-                series.update(s)
-                stat.update(st_)
-                failed.update(bad_)
+                got, bad_ = fu.result()
             except Exception as e:                              # noqa: BLE001
-                for kk, _, _ in b:
-                    failed[kk] = f"{type(e).__name__}: {str(e)[:160]}"
+                got, bad_ = {}, {kk: f"{type(e).__name__}: {str(e)[:160]}" for kk, _, _ in b}
+            (series if kind == "s" else stat).update(got)
+            (failed if kind == "s" else sfailed).update(bad_)
             done += 1
             if on_progress:
-                on_progress(done, len(batches))
+                on_progress(done, total)
     dts = [datetime.fromtimestamp(t / 1000.0, tz=timezone.utc) for t in times_ref]
     years = np.array([d.year for d in dts])
     months = np.array([d.month for d in dts])
@@ -456,7 +468,17 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
             for i in idxs:
                 status[i] = "série constante ou trop courte (désert, glace ?)"
             continue
-        s_ = stat.get(j, {})
+        for (ind, idx), r in res.items():
+            for T, v in r.items():
+                for i in idxs:
+                    new[col(ind, idx, T)][i] = v
+        for i in idxs:
+            new[COLS["years"]][i] = ref[1] - ref[0] + 1
+    n_static_ok = 0
+    for jp, idxs in enumerate(pkeys.values()):
+        s_ = stat.get(jp)
+        if s_ is None:
+            continue
         ol, sg_ = rs._num(s_.get("clay_ol")), rs._num(s_.get("clay_sg"))
         c = {"ol": ol, "sg": sg_, "mean": None if ol is None or sg_ is None else (ol + sg_) / 2.0}[clay_source]
         cc = clay_class(c, clay_thr)
@@ -464,11 +486,8 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
         tf = None if tr is None else tr >= tree_share
         sf = None if sl is None else sl >= slope_thr
         fill = {COLS["clay_ol"]: ol, COLS["clay_sg"]: sg_, COLS["clay"]: c, COLS["clay_cls"]: cc, COLS["tree"]: tr, COLS["tree_f"]: None if tf is None else int(tf), COLS["slope"]: sl,
-                COLS["slope_f"]: None if sf is None else int(sf),
-                COLS["aggr"]: None if tf is None and sf is None else int(bool(tf)) + int(bool(sf)), COLS["years"]: ref[1] - ref[0] + 1}
-        for (ind, idx), r in res.items():
-            for T, v in r.items():
-                fill[col(ind, idx, T)] = v
+                COLS["slope_f"]: None if sf is None else int(sf), COLS["aggr"]: None if tf is None and sf is None else int(bool(tf)) + int(bool(sf))}
+        n_static_ok += len(idxs)
         for c_, v in fill.items():
             for i in idxs:
                 new[c_][i] = v
@@ -478,7 +497,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, ee_project: Optional[
     for c_, v in new.items():
         out[c_] = v
     out[STATUS] = status
-    return out, {"points": len(out), "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "echecs": len(failed), "erreur": (next(iter(failed.values())) if failed else ""), "hors_terre": n_sea, "constantes": n_const,
+    return out, {"points": len(out), "invalides": int((~valid).sum()), "pixels_uniques": len(uniq), "points_uniques": len(pu), "terrain_echecs": len(sfailed), "echecs": len(failed), "erreur": (next(iter(failed.values())) if failed else ""), "hors_terre": n_sea, "constantes": n_const,
                  "jeux": ok, "periode_reference": ref, "indices": indexes, "indicateurs": inds, "profondeur": depth, "echelle_mois": k}
 
 
