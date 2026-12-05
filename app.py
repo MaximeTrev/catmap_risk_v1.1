@@ -62,6 +62,7 @@ from catmap import scendrought as sdr
 from catmap import stormcat as stc
 from catmap import eventwind as ew
 from catmap import eventgust as eg
+from catmap import gustdiag as gdg
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5946,6 +5947,30 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     if not cop.key_present(_secrets(), dict(os.environ)):
         st.caption("Clé d'API Copernicus absente (secret `CDSAPI_KEY`) : option indisponible.")
         return
+    with st.expander("Diagnostic des statistiques journalières Copernicus (préparation du précalcul mondial)"):
+        _help_line("Ce que teste ce diagnostic",
+                   "Jeu `derived-era5-single-levels-daily-statistics` (maximum journalier de la rafale, 0,25°, 1940-aujourd'hui, CC BY) : option « maximum » acceptée ? zone géographique acceptée ? durée d'une requête "
+                   "d'un jour et d'un mois ? écart avec la série ponctuelle déjà utilisée (maille de Brest, 2 novembre 2023, tolérance 0,2 m/s) ? Résultat : durée du précalcul mondial des périodes de retour de rafale. "
+                   "Un décalage d'une heure a été corrigé par ECMWF le 30 juillet 2026 : l'écart détecte tout reste de décalage.\n\n" + refs_themes(("Données", ["era5"])), wide=True, label_style="font-size:.875rem")
+        mt = st.checkbox("Inclure l'essai d'un mois entier (plus long)", value=False, key="gd_month")
+        if st.button("Lancer le diagnostic", key="gd_go"):
+            import tempfile
+            from pathlib import Path as _P
+            lines: list = []
+            box = st.empty()
+
+            def _log(t: str) -> None:
+                lines.append(t)
+                box.code("\n".join(lines))
+            try:
+                client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+                with st.spinner("Requêtes Copernicus (file d'attente possible, plusieurs minutes)…"), tempfile.TemporaryDirectory() as td:
+                    gdg.run(client, _log, _P(td), mt)
+            except Exception as e:                              # noqa: BLE001
+                _log(f"Erreur : {type(e).__name__}: {str(e)[:300]}")
+            st.session_state["gd_lines"] = lines
+        elif st.session_state.get("gd_lines"):
+            st.code("\n".join(st.session_state["gd_lines"]))
     c1, c2 = st.columns(2)
     mx = int(c1.number_input("Mailles au maximum", min_value=1, max_value=300, value=30, key="scg_max"))
     bud = int(c2.number_input("Durée maximale par clic (s)", min_value=60, max_value=1200, value=240, step=60, key="scg_bud"))
