@@ -63,6 +63,7 @@ from catmap import stormcat as stc
 from catmap import eventwind as ew
 from catmap import eventgust as eg
 from catmap import gustdiag as gdg
+from catmap import gustcache as gcc
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5950,11 +5951,13 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     """Rafale ERA5 (Copernicus CDS, 0,25°) aux points : rafale max de la période et période de retour sur l'historique 1940 - année de l'événement, par maille."""
     st.markdown("**Rafale ERA5 (Copernicus) aux points**")
     _help_line("Méthode : rafale ERA5 et période de retour",
-               "**Donnée** : ERA5 (Copernicus, CC BY), rafale maximale de l'heure écoulée, mailles de 0,25° (≈ 28 km), 1940 à aujourd'hui. **Calcul** : pour chaque maille des points, série journalière "
-               "complète 1940-année de l'événement (une requête CDS par maille, mise en cache) ; rafale de l'événement = maximum journalier sur la période ; période de retour = comparaison à la "
-               "loi GEV (moments L) des maxima annuels de la même série, bornée à 10 000 ans.\n\n**Hypothèses** : maxima annuels indépendants et stationnaires. **Limites** : une requête par maille "
-               "(file d'attente Copernicus ; relancer reprend où l'on s'est arrêté) : quelques dizaines de mailles ; rafales lissées par la maille ; cache temporaire perdu au redémarrage. "
-               "Compte Copernicus et clé `CDSAPI_KEY` dans les secrets.\n\n" + refs_themes(("Données", ["era5"]), ("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+               "**Donnée** : ERA5 (Copernicus, CC BY), rafale maximale de l'heure écoulée, mailles de 0,25° (≈ 28 km), 1940 à aujourd'hui. **Calcul** : pour chaque maille des points, la loi GEV "
+               "(moments L) des maxima annuels 1940-année dernière est ajustée sur l'historique complet (une requête CDS par maille) puis **enregistrée** ; la rafale de l'événement est le maximum "
+               "journalier de la période ; sa période de retour est lue sur cette GEV (bornée à 10 000 ans). Une maille déjà enregistrée (fichier global du dépôt ou cache) n'exige qu'une courte "
+               "requête sur la période.\n\n**Cache** : dépôt GitHub privé dédié (secrets `GUST_CACHE_REPO`, `GUST_CACHE_TOKEN`), un fichier par tuile de 10° ; sans ces secrets, disque temporaire "
+               "du serveur, perdu au redémarrage. Enregistrement automatique à chaque palier de pourcentage choisi.\n\n**Hypothèses** : maxima annuels indépendants et stationnaires. **Limites** : "
+               "une requête à la fois (file Copernicus) ; rafales lissées par la maille de 28 km ; relancer reprend où l'on s'est arrêté. Clé `CDSAPI_KEY` dans les secrets.\n\n"
+               + refs_themes(("Données", ["era5"]), ("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
     import os
     if not cop.key_present(_secrets(), dict(os.environ)):
         st.caption("Clé d'API Copernicus absente (secret `CDSAPI_KEY`) : option indisponible.")
@@ -5973,9 +5976,16 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
             except Exception as e:                              # noqa: BLE001
                 st.error(f"Diagnostic : {type(e).__name__}: {str(e)[:300]}")
         _gust_diag_output()
-    c1, c2 = st.columns(2)
+    gcache = gcc.from_secrets(_secrets(), dict(os.environ))
+    st.caption(f"Cache des GEV : {gcache.store.kind}" + ("" if gcache.persistent else " (non durable : renseignez `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` dans les secrets)")
+               + (f" ; fichier global du dépôt : {len(gcache.base)} mailles" if gcache.base else "") + ".")
+    if st.button("Tester l'enregistrement du cache", key="scg_test"):
+        st.caption(gcache.selftest())
+    c1, c2, c3 = st.columns(3)
     mx = int(c1.number_input("Mailles au maximum", min_value=1, max_value=300, value=30, key="scg_max"))
     bud = int(c2.number_input("Durée maximale par clic (s)", min_value=60, max_value=1200, value=240, step=60, key="scg_bud"))
+    auto = c3.checkbox("Enregistrer automatiquement par paliers", value=True, key="scg_auto")
+    step = int(st.select_slider("Palier d'enregistrement (% des mailles)", options=[5, 10, 20, 25, 50], value=10, key="scg_step", disabled=not auto))
     if st.button("Estimer la rafale aux points (Copernicus)", key="scg_go"):
         try:
             sd, ed = scn.check_period(d0, d1)
@@ -5983,7 +5993,8 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
             client = wind.make_client(key)
             bar = st.progress(0.0)
             with st.spinner("Requêtes Copernicus (file d'attente possible)…"):
-                res_, info = eg.estimate(df, lat_c, lon_c, sd, ed, client, mx, float(bud), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+                res_, info = eg.estimate(df, lat_c, lon_c, sd, ed, client, mx, float(bud), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))),
+                                         cache=gcache, checkpoint_pct=step if auto else 0)
             bar.empty()
             st.session_state["scg_res"] = (res_, info)
         except Exception as e:                                      # noqa: BLE001
@@ -5992,7 +6003,9 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     if got:
         res_, info = got
         st.caption(f"{info['terminees']} / {info['mailles']} mailles terminées, {info['en_attente']} en attente, {info['echecs']} en échec" + (f", {info['ignorees']} au-delà de la limite" if info["ignorees"] else "")
-                   + (" ; file Copernicus pleine : relancez plus tard." if info["file_pleine"] else "") + ".")
+                   + (" ; file Copernicus pleine : relancez plus tard." if info["file_pleine"] else "") + f". {info['en_cache']} lues dans le cache, {info['calculees']} calculées, {info['enregistrees']} fichiers enregistrés.")
+        if info.get("cache_erreur"):
+            st.warning("Enregistrement du cache : " + str(info["cache_erreur"]) + " (les résultats de cette session restent valables).")
         _cross_table(res_, list(eg.COLS), res_["scenario_rafale_statut"] == "ok", "scg_tbl", "Seulement les points calculés")
         st.download_button("Télécharger (CSV)", _csv_bytes(res_), "catmap_scenario_rafale.csv", "text/csv", key="scg_dl")
 
