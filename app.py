@@ -61,6 +61,7 @@ from catmap import scenflood as scf
 from catmap import scendrought as sdr
 from catmap import stormcat as stc
 from catmap import eventwind as ew
+from catmap import eventgust as eg
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5584,13 +5585,39 @@ def _scenario_perimeter(prefix: str):
     return scn.Perimeter(bbox=(s_, w_, n_, e_))
 
 
+def _set_year(key: str) -> None:
+    """Rappel : applique l'année choisie à la date (29 février ramené au 28)."""
+    ss = st.session_state
+    d = ss[key]
+    y = int(ss[key + "_y"])
+    try:
+        ss[key] = d.replace(year=y)
+    except ValueError:
+        ss[key] = d.replace(year=y, day=28)
+
+
+def _scenario_dates():
+    """Début et fin de la période. Le menu des années du calendrier de Streamlit ne montre que les 17 ans précédant l'année affichée : un menu « Année » séparé couvre toute la période
+    des données (1950 à aujourd'hui) ; la saisie au clavier reste possible."""
+    lo, hi = pd.Timestamp("1950-01-01").date(), pd.Timestamp.today().date()
+    years = list(range(hi.year, lo.year - 1, -1))
+    ss = st.session_state
+    ss.setdefault("scn_d0", pd.Timestamp("2024-10-27").date())
+    ss.setdefault("scn_d1", pd.Timestamp("2024-11-01").date())
+    out = []
+    cols = st.columns([3, 1, 3, 1])
+    for i, (key, label) in enumerate((("scn_d0", "Début de la période"), ("scn_d1", "Fin de la période"))):
+        ss[key + "_y"] = ss[key].year if lo <= ss[key] <= hi else hi.year
+        out.append(cols[2 * i].date_input(label, min_value=lo, max_value=hi, key=key))
+        cols[2 * i + 1].selectbox("Année", years, key=key + "_y", on_change=_set_year, args=(key,))
+    return out[0], out[1]
+
+
 def _scenario_section():
     st.subheader("Scénario : rejeu d'un événement")
     st.markdown("Choisissez un type d'événement, **une période et un périmètre** (pays ou boîte). La période de retour de l'événement est lue **sur la période choisie seulement**.")
     kind = st.selectbox("Type d'événement", ["Inondation", "Tempête", "Ouragan", "Sécheresse"], key="scn_kind")
-    c1, c2 = st.columns(2)
-    d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
-    d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
+    d0, d1 = _scenario_dates()
     st.caption("Données disponibles : ERA5-Land depuis le 01/01/1950 (horaire pour la pluie, le vent, l'inondation et les tempêtes ; mensuel pour la sécheresse, avec un décalage de quelques jours à quelques mois selon le jeu). "
                "Les périodes de retour sont calculées sur 1951-2025.")
     per = _scenario_perimeter("scn_")
@@ -5902,6 +5929,45 @@ def _scenario_wind(d0, d1, per) -> None:
     if pr is not None:
         _cross_table(pr, ["scenario_vent_max_ms", "scenario_vent_T"], pr["scenario_vent_statut"] == "ok", "scw_tbl", "Seulement les points calculés")
         st.download_button("Télécharger (CSV)", _csv_bytes(pr), "catmap_scenario_vent.csv", "text/csv", key="scw_dl")
+    if df is not None:
+        _scenario_gust(df, lat_c, lon_c, d0, d1)
+
+
+def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
+    """Rafale ERA5 (Copernicus CDS, 0,25°) aux points : rafale max de la période et période de retour sur l'historique 1940 - année de l'événement, par maille."""
+    st.markdown("**Rafale ERA5 (Copernicus) aux points**")
+    _help_line("Méthode : rafale ERA5 et période de retour",
+               "**Donnée** : ERA5 (Copernicus, CC BY), rafale maximale de l'heure écoulée, mailles de 0,25° (≈ 28 km), 1940 à aujourd'hui. **Calcul** : pour chaque maille des points, série journalière "
+               "complète 1940-année de l'événement (une requête CDS par maille, mise en cache) ; rafale de l'événement = maximum journalier sur la période ; période de retour = comparaison à la "
+               "loi GEV (moments L) des maxima annuels de la même série, bornée à 10 000 ans.\n\n**Hypothèses** : maxima annuels indépendants et stationnaires. **Limites** : une requête par maille "
+               "(file d'attente Copernicus ; relancer reprend où l'on s'est arrêté) : quelques dizaines de mailles ; rafales lissées par la maille ; cache temporaire perdu au redémarrage. "
+               "Compte Copernicus et clé `CDSAPI_KEY` dans les secrets.\n\n" + refs_themes(("Données", ["era5"]), ("Valeurs extrêmes", ["gev"])), wide=True, label_style="font-size:.875rem")
+    import os
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        st.caption("Clé d'API Copernicus absente (secret `CDSAPI_KEY`) : option indisponible.")
+        return
+    c1, c2 = st.columns(2)
+    mx = int(c1.number_input("Mailles au maximum", min_value=1, max_value=300, value=30, key="scg_max"))
+    bud = int(c2.number_input("Durée maximale par clic (s)", min_value=60, max_value=1200, value=240, step=60, key="scg_bud"))
+    if st.button("Estimer la rafale aux points (Copernicus)", key="scg_go"):
+        try:
+            sd, ed = scn.check_period(d0, d1)
+            key = cop.get_key(_secrets(), dict(os.environ))
+            client = wind.make_client(key)
+            bar = st.progress(0.0)
+            with st.spinner("Requêtes Copernicus (file d'attente possible)…"):
+                res_, info = eg.estimate(df, lat_c, lon_c, sd, ed, client, mx, float(bud), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+            bar.empty()
+            st.session_state["scg_res"] = (res_, info)
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Rafale : {type(e).__name__} : {str(e)[:300]}")
+    got = st.session_state.get("scg_res")
+    if got:
+        res_, info = got
+        st.caption(f"{info['terminees']} / {info['mailles']} mailles terminées, {info['en_attente']} en attente, {info['echecs']} en échec" + (f", {info['ignorees']} au-delà de la limite" if info["ignorees"] else "")
+                   + (" ; file Copernicus pleine : relancez plus tard." if info["file_pleine"] else "") + ".")
+        _cross_table(res_, list(eg.COLS), res_["scenario_rafale_statut"] == "ok", "scg_tbl", "Seulement les points calculés")
+        st.download_button("Télécharger (CSV)", _csv_bytes(res_), "catmap_scenario_rafale.csv", "text/csv", key="scg_dl")
 
 
 def _storm_catalogue(kind: str, d0, d1, per) -> None:
