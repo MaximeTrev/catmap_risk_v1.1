@@ -116,18 +116,6 @@ def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = Fa
         if name:
             a = ds[name][1]
             log(f"   rafale max sur la zone : {np.nanmax(a):.1f} m/s ; valeurs manquantes : {int(np.isnan(a).sum())}")
-    if not world_test and not res["option"]:
-        world_test = True                                     # sans option valable avec zone, on tente le monde
-    if world_test:
-        log("B. même journée, monde entier (peut durer plus de 10 minutes)")
-        stat = res["option"] or MAX_OPTIONS[0]
-        data, dt, err = _get(client, build_request(stat, *DAY[:2], [DAY[2]]), tmp_dir / "b.dat")
-        log("   " + (f"refusée — {err}" if err else f"{dt:.0f} s, {len(data) / 1e6:.1f} Mo"))
-        if data and res["option"] is None:
-            res["option"] = stat
-            res["zone_ok"] = False
-    else:
-        log("B. monde entier : non demandé (case à cocher)")
     log("C. comparaison avec le jeu « timeseries » (maille de Brest, 2 novembre 2023)")
     try:
         s = wind.fetch_daily(client, BREST[0], BREST[1], 2023, 2023, tmp_dir / "cache")
@@ -151,6 +139,18 @@ def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = Fa
         if not err:
             res["secondes_mois"] = round(dt, 1)
             log(f"   extrapolation : 1 020 requêtes mensuelles × {dt:.0f} s ≈ {1020 * dt / 3600:.0f} h par zone si séquentielles")
+    if not world_test and not res["option"]:
+        world_test = True                                     # sans option valable avec zone, on tente le monde
+    if world_test:
+        log("B. même journée, monde entier (dernier essai : peut durer plus de 10 minutes)")
+        stat = res["option"] or MAX_OPTIONS[0]
+        data, dt, err = _get(client, build_request(stat, *DAY[:2], [DAY[2]]), tmp_dir / "b.dat")
+        log("   " + (f"refusée — {err}" if err else f"{dt:.0f} s, {len(data) / 1e6:.1f} Mo"))
+        if data and res["option"] is None:
+            res["option"] = stat
+            res["zone_ok"] = False
+    else:
+        log("B. monde entier : non demandé (case à cocher)")
     return res
 
 
