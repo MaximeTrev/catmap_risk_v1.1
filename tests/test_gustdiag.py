@@ -58,5 +58,22 @@ class T(unittest.TestCase):
         self.assertIsNone(res["option"])
 
 
+class TestBackground(unittest.TestCase):
+    def test_start_and_state(self):
+        import time
+        s = pd.Series([31.0], index=pd.to_datetime(["2023-11-02"]))
+        with mock.patch.object(gd, "read_nc", fake_nc), mock.patch.object(gd.wind, "fetch_daily", return_value=s):
+            self.assertTrue(gd.start(FakeClient()))
+            for _ in range(100):
+                lines, running, res = gd.state()
+                if not running:
+                    break
+                time.sleep(0.05)
+        self.assertFalse(running)
+        self.assertTrue(any("Terminé" in l for l in lines))
+        self.assertEqual(res["option"], "daily_maximum")
+        self.assertTrue(any("non demandé" in l for l in lines))
+
+
 if __name__ == "__main__":
     unittest.main()
