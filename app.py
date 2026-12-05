@@ -64,6 +64,7 @@ from catmap import eventwind as ew
 from catmap import eventgust as eg
 from catmap import gustdiag as gdg
 from catmap import gustcache as gcc
+from catmap import gustjob as gjob
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -5587,32 +5588,49 @@ def _scenario_perimeter(prefix: str):
     return scn.Perimeter(bbox=(s_, w_, n_, e_))
 
 
-def _set_year(key: str) -> None:
-    """Rappel : applique l'année choisie à la date (29 février ramené au 28)."""
+MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+
+
+def _date_fix(key: str, lo, hi) -> None:
+    """Rappel : recompose la date depuis jour / mois / année (jour ramené à la fin du mois, bornes lo / hi respectées) et resynchronise les trois menus."""
+    import calendar
     ss = st.session_state
-    d = ss[key]
-    y = int(ss[key + "_y"])
-    try:
-        ss[key] = d.replace(year=y)
-    except ValueError:
-        ss[key] = d.replace(year=y, day=28)
+    y, m, j = int(ss[key + "_a"]), int(ss[key + "_m"]), int(ss[key + "_j"])
+    d = pd.Timestamp(year=y, month=m, day=min(j, calendar.monthrange(y, m)[1])).date()
+    d = min(max(d, lo), hi)
+    ss[key], ss[key + "_last"] = d, d
+    ss[key + "_j"], ss[key + "_m"], ss[key + "_a"] = d.day, d.month, d.year
+
+
+def _date_pick(key: str, label: str, lo, hi):
+    """Sélecteur de date jour / mois / année couvrant toute la période des données. Le calendrier de Streamlit ne propose qu'une vingtaine d'années dans son menu d'année
+    (il s'arrêtait à 2007) : trois menus déroulants donnent accès à toutes les années de lo à hi. ``st.session_state[key]`` reste une date (compatible avec les réglages automatiques)."""
+    ss = st.session_state
+    d = min(max(ss.get(key) or hi, lo), hi)
+    if ss.get(key + "_last") != d or key + "_a" not in ss:
+        ss[key + "_j"], ss[key + "_m"], ss[key + "_a"], ss[key + "_last"] = d.day, d.month, d.year, d
+    ss[key] = d
+    st.markdown(f"<div style='font-size:.875rem;margin-bottom:-.4rem'>{label}</div>", unsafe_allow_html=True)
+    c = st.columns([1, 2, 1.4])
+    cb = dict(label_visibility="collapsed", on_change=_date_fix, args=(key, lo, hi))
+    c[0].selectbox("Jour", list(range(1, 32)), key=key + "_j", **cb)
+    c[1].selectbox("Mois", list(range(1, 13)), format_func=lambda m: MOIS_FR[m - 1], key=key + "_m", **cb)
+    c[2].selectbox("Année", list(range(hi.year, lo.year - 1, -1)), key=key + "_a", **cb)
+    return ss[key]
 
 
 def _scenario_dates():
-    """Début et fin de la période. Le menu des années du calendrier de Streamlit ne montre que les 17 ans précédant l'année affichée : un menu « Année » séparé couvre toute la période
-    des données (1950 à aujourd'hui) ; la saisie au clavier reste possible."""
+    """Début et fin de la période, de 1950 (début d'ERA5-Land horaire) à aujourd'hui."""
     lo, hi = pd.Timestamp("1950-01-01").date(), pd.Timestamp.today().date()
-    years = list(range(hi.year, lo.year - 1, -1))
     ss = st.session_state
     ss.setdefault("scn_d0", pd.Timestamp("2024-10-27").date())
     ss.setdefault("scn_d1", pd.Timestamp("2024-11-01").date())
-    out = []
-    cols = st.columns([3, 1, 3, 1])
-    for i, (key, label) in enumerate((("scn_d0", "Début de la période"), ("scn_d1", "Fin de la période"))):
-        ss[key + "_y"] = ss[key].year if lo <= ss[key] <= hi else hi.year
-        out.append(cols[2 * i].date_input(label, min_value=lo, max_value=hi, key=key))
-        cols[2 * i + 1].selectbox("Année", years, key=key + "_y", on_change=_set_year, args=(key,))
-    return out[0], out[1]
+    c1, c2 = st.columns(2)
+    with c1:
+        d0 = _date_pick("scn_d0", "Début de la période", lo, hi)
+    with c2:
+        d1 = _date_pick("scn_d1", "Fin de la période", lo, hi)
+    return d0, d1
 
 
 def _scenario_section():
@@ -5986,24 +6004,40 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     bud = int(c2.number_input("Durée maximale par clic (s)", min_value=60, max_value=1200, value=240, step=60, key="scg_bud"))
     auto = c3.checkbox("Enregistrer automatiquement par paliers", value=True, key="scg_auto")
     step = int(st.select_slider("Palier d'enregistrement (% des mailles)", options=[5, 10, 20, 25, 50], value=10, key="scg_step", disabled=not auto))
-    if st.button("Estimer la rafale aux points (Copernicus)", key="scg_go"):
+    c4, c5 = st.columns(2)
+    wait = int(c4.number_input("Attente entre deux tentatives (s)", min_value=15, max_value=900, value=90, step=15, key="scg_wait",
+                               help="Quand la file Copernicus est saturée, le calcul attend puis reprend seul sur les mailles restantes."))
+    if c5.button("Lancer le calcul de la rafale (reprise automatique)", key="scg_go"):
         try:
             sd, ed = scn.check_period(d0, d1)
-            key = cop.get_key(_secrets(), dict(os.environ))
-            client = wind.make_client(key)
-            bar = st.progress(0.0)
-            with st.spinner("Requêtes Copernicus (file d'attente possible)…"):
-                res_, info = eg.estimate(df, lat_c, lon_c, sd, ed, client, mx, float(bud), on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))),
-                                         cache=gcache, checkpoint_pct=step if auto else 0)
-            bar.empty()
-            st.session_state["scg_res"] = (res_, info)
+            client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+            if not gjob.start(df, lat_c, lon_c, sd, ed, client, gcache, mx, float(bud), step if auto else 0, float(wait)):
+                st.warning("Un calcul est déjà en cours : voir ci-dessous.")
         except Exception as e:                                      # noqa: BLE001
             st.error(f"Rafale : {type(e).__name__} : {str(e)[:300]}")
-    got = st.session_state.get("scg_res")
-    if got:
-        res_, info = got
-        st.caption(f"{info['terminees']} / {info['mailles']} mailles terminées, {info['en_attente']} en attente, {info['echecs']} en échec" + (f", {info['ignorees']} au-delà de la limite" if info["ignorees"] else "")
-                   + (" ; file Copernicus pleine : relancez plus tard." if info["file_pleine"] else "") + f". {info['en_cache']} lues dans le cache, {info['calculees']} calculées, {info['enregistrees']} fichiers enregistrés.")
+    _gust_job_view()
+
+
+@st.fragment(run_every=5)
+def _gust_job_view() -> None:
+    """Avancement et résultat du calcul de rafale (actualisé toutes les 5 s ; le calcul tourne côté serveur et reprend seul)."""
+    js = gjob.state()
+    ss = st.session_state
+    if js["running"]:
+        ss["scg_was_running"] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} points traités")
+        if st.button("Arrêter le calcul", key="scg_stop"):
+            gjob.stop()
+    elif ss.pop("scg_was_running", False):
+        st.rerun()
+    if js["lines"]:
+        with st.expander("Journal du calcul", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-30:]))
+    res_, info = js["out"], js["info"]
+    if res_ is not None and info is not None:
+        n_wait = int(res_["scenario_rafale_statut"].astype(str).str.startswith("en attente").sum())
+        st.caption(f"{int((res_['scenario_rafale_statut'] == 'ok').sum())} points calculés sur {len(res_)}, {n_wait} en attente. Dernière tentative : {info['en_cache']} mailles lues dans le cache, "
+                   f"{info['calculees']} calculées, {info['enregistrees']} fichiers enregistrés.")
         if info.get("cache_erreur"):
             st.warning("Enregistrement du cache : " + str(info["cache_erreur"]) + " (les résultats de cette session restent valables).")
         _cross_table(res_, list(eg.COLS), res_["scenario_rafale_statut"] == "ok", "scg_tbl", "Seulement les points calculés")
