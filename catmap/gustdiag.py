@@ -91,7 +91,7 @@ def _get(client, request: dict, tmp: Path):
         return None, time.time() - t, f"{type(e).__name__}: {str(e)[:400]}"
 
 
-def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = False) -> dict:
+def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = False, world_test: bool = False) -> dict:
     """Exécute les essais ; ``log`` reçoit chaque ligne. Renvoie un résumé {option, zone_ok, secondes_jour, secondes_mois, ecart_ms}."""
     tmp_dir = Path(tmp_dir)
     res: dict = {"option": None, "zone_ok": None, "secondes_jour": None, "secondes_mois": None, "ecart_ms": None}
@@ -116,13 +116,18 @@ def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = Fa
         if name:
             a = ds[name][1]
             log(f"   rafale max sur la zone : {np.nanmax(a):.1f} m/s ; valeurs manquantes : {int(np.isnan(a).sum())}")
-    log("B. même journée, monde entier")
-    stat = res["option"] or MAX_OPTIONS[0]
-    data, dt, err = _get(client, build_request(stat, *DAY[:2], [DAY[2]]), tmp_dir / "b.dat")
-    log("   " + (f"refusée — {err}" if err else f"{dt:.0f} s, {len(data) / 1e6:.1f} Mo"))
-    if data and res["option"] is None:
-        res["option"] = stat
-        res["zone_ok"] = False
+    if not world_test and not res["option"]:
+        world_test = True                                     # sans option valable avec zone, on tente le monde
+    if world_test:
+        log("B. même journée, monde entier (peut durer plus de 10 minutes)")
+        stat = res["option"] or MAX_OPTIONS[0]
+        data, dt, err = _get(client, build_request(stat, *DAY[:2], [DAY[2]]), tmp_dir / "b.dat")
+        log("   " + (f"refusée — {err}" if err else f"{dt:.0f} s, {len(data) / 1e6:.1f} Mo"))
+        if data and res["option"] is None:
+            res["option"] = stat
+            res["zone_ok"] = False
+    else:
+        log("B. monde entier : non demandé (case à cocher)")
     log("C. comparaison avec le jeu « timeseries » (maille de Brest, 2 novembre 2023)")
     try:
         s = wind.fetch_daily(client, BREST[0], BREST[1], 2023, 2023, tmp_dir / "cache")
@@ -147,3 +152,45 @@ def run(client, log: Callable[[str], None], tmp_dir: Path, month_test: bool = Fa
             res["secondes_mois"] = round(dt, 1)
             log(f"   extrapolation : 1 020 requêtes mensuelles × {dt:.0f} s ≈ {1020 * dt / 3600:.0f} h par zone si séquentielles")
     return res
+
+
+# ───────────────────────────── exécution en arrière-plan ─────────────────────────────
+# Les requêtes durent des minutes : une exécution dans le script Streamlit est interrompue (rechargement, déconnexion) et sa sortie perdue.
+# Le travail tourne donc dans un fil du processus serveur ; l'interface relit ``state()``.
+import tempfile
+import threading
+
+_LOCK = threading.Lock()
+_JOB: dict = {"lines": [], "running": False, "result": None}
+
+
+def state() -> tuple:
+    with _LOCK:
+        return list(_JOB["lines"]), bool(_JOB["running"]), _JOB["result"]
+
+
+def start(client, month_test: bool = False, world_test: bool = False) -> bool:
+    """Lance le diagnostic en arrière-plan ; False si un diagnostic est déjà en cours."""
+    with _LOCK:
+        if _JOB["running"]:
+            return False
+        _JOB.update(lines=[], running=True, result=None)
+
+    def log(t: str) -> None:
+        with _LOCK:
+            _JOB["lines"].append(f"[{time.strftime('%H:%M:%S')}] {t}")
+
+    def work() -> None:
+        res = None
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                res = run(client, log, Path(td), month_test, world_test)
+            log("Terminé.")
+        except Exception as e:                                # noqa: BLE001
+            log(f"Erreur : {type(e).__name__}: {str(e)[:300]}")
+        finally:
+            with _LOCK:
+                _JOB.update(running=False, result=res)
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
