@@ -4029,18 +4029,40 @@ def _wind_compute(df, lat_c, lon_c, name, sel, rps, y0, y1, algo, max_cells, bud
         st.warning(f"{len(cells)} cellules ERA5 distinctes : seules les {max_cells} premières sont traitées (augmentez la limite ci-dessus).")
         cells = cells[:max_cells]
     bar = st.progress(0.0)
-    with st.spinner("Requêtes Copernicus (file d'attente possible, reprise automatique au prochain clic)…"):
-        got = wind.ensure_cells(cells, y0, y1, client, budget_s=budget, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+    import os as _os
+    cache_mode = bool(st.session_state.get("wd_usecache", True)) and list(sel) == ["vent"]
+    hit: dict = {}
+    cache = None
+    if cache_mode:                                               # GEV déjà ajustées (1940 - année dernière) : aucune série à relire
+        cache = gcc.from_secrets(_secrets(), dict(_os.environ))
+        hit = {c: r for c in cells if (r := cache.lookup(c)) is not None}
+        y0, y1 = eg.Y0, pd.Timestamp.today().year - 1
+    todo = [c for c in cells if c not in hit]
+    if todo:
+        with st.spinner("Requêtes Copernicus (file d'attente possible, reprise automatique au prochain clic)…"):
+            got = wind.ensure_cells(todo, y0, y1, client, budget_s=budget, on_progress=lambda i, n: bar.progress(min(1.0, i / max(1, n))))
+    else:
+        got = {"done": [], "pending": [], "errors": {}, "queue_full": False}
     bar.empty()
     daily = {c: wind.load_daily(wind.cell_path(c, y0, y1)) for c in got["done"]}
+    if cache_mode:
+        for c, d in daily.items():
+            par = eg.fit_cell(d)
+            if par is not None:
+                cache.put(c, *par)
+                hit[c] = cache.lookup(c)
+        cache.flush()
     out = df.copy().reset_index(drop=True)
     out["lat_f"] = pd.to_numeric(out[lat_c].astype(str).str.replace(",", ".", regex=False), errors="coerce")
     out["lon_f"] = pd.to_numeric(out[lon_c].astype(str).str.replace(",", ".", regex=False), errors="coerce")
     out["vent_cellule_era5"] = [f"{c[0]:+.2f};{c[1]:+.2f}" if c else None for c in pc]
-    info = {"cells": len(cells), "done": len(got["done"]), "pending": len(got["pending"]), "queue_full": got.get("queue_full", False), "errors": {f"{c[0]},{c[1]}": m for c, m in got["errors"].items()}}
+    info = {"cells": len(cells), "done": len(got["done"]) + (len(hit) if cache_mode else 0), "pending": len(got["pending"]), "queue_full": got.get("queue_full", False),
+            "errors": {f"{c[0]},{c[1]}": m for c, m in got["errors"].items()}}
+    if cache_mode:
+        info.update(en_cache=len(set(hit) - set(got["done"])), cache_erreur=cache.last_error, cache_durable=cache.persistent)
     storms = peaks = None
-    if "vent" in sel and daily:
-        lev = wind.compute_vent(daily, rps)
+    if "vent" in sel and (daily or hit):
+        lev = {c: eg.levels(rec, rps) for c, rec in hit.items()} if cache_mode else wind.compute_vent(daily, rps)
         for r in rps:
             out[wind.column_name("vent", r)] = [lev.get(c, {}).get(r) if c else None for c in pc]
     if "tempete" in sel and daily:
@@ -4293,6 +4315,12 @@ def _wind_section():
                "moyen de tempêtes par an → rafale de tempête par période de retour.\n\n**Dommages** : fonction d'Emanuel (2011), même courbe pour les deux.\n\n"
                + refs_md("era5", "gev", "gpd", "tracks", "emanuel"), wide=True, label_style="font-size:.875rem")
     sel = st.multiselect("Aléas à analyser", list(_WIND_HAZ), default=["vent"], key="wd_sel", format_func=lambda k: _WIND_HAZ[k])
+    if list(sel) == ["vent"]:
+        _checkbox_with_help("Utiliser le cache des GEV (historique 1940 - année dernière)",
+                            "Pour le vent seul : la loi GEV de chaque maille (maxima annuels de rafale, moments L) est ajustée sur tout l'historique ERA5 1940 - année dernière, enregistrée "
+                            "dans le cache durable (dépôt GitHub privé, secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN`) et relue ensuite sans nouvelle série : les mailles déjà calculées "
+                            "(ici ou dans le scénario) sont instantanées. **Les années de début et de fin ci-dessous sont alors ignorées.** Décochez pour ajuster sur la période choisie "
+                            "(1990 par défaut) sans cache, ou pour calculer aussi les tempêtes.\n\n" + refs_md("era5", "gev"), key="wd_usecache", value=True)
     c1, c2, c3, c4 = st.columns(4)
     rps = c1.multiselect("Périodes de retour (années)", list(wind.RPS), default=[100], key="wd_rps", format_func=_rp_fmt)
     y0 = int(_num_help(c2, "Première année", "Plus la période est longue, plus les périodes de retour élevées sont fiables (≥ 30 ans requis).",
@@ -4321,8 +4349,12 @@ def _wind_section():
     if y1 - y0 + 1 < 30:
         st.warning("Moins de 30 ans de données : l'ajustement du vent sera refusé (résultats vides).")
     n_cached = sum(wind.cell_path(c, y0, y1).exists() for c in {c for c in wind.cells_of_points(df[lat_c], df[lon_c]) if c})
-    st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° ({n_cached} déjà en cache, {cells_n - n_cached} à télécharger). Les requêtes sont en file d'attente chez Copernicus : un lot dure au plus "
-               "4 minutes ; s'il en reste, recliquez sur le bouton, les cellules déjà obtenues sont conservées.")
+    if st.session_state.get("wd_usecache", True) and list(sel) == ["vent"]:
+        st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° : le cache des GEV est consulté au lancement (mailles absentes : historique 1940 - année dernière, "
+                   "environ 40 s par maille, une requête à la fois). Un lot dure au plus 4 minutes ; la reprise automatique ci-dessous enchaîne les lots.")
+    else:
+        st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° ({n_cached} déjà en cache, {cells_n - n_cached} à télécharger). Les requêtes sont en file d'attente chez Copernicus : un lot dure au plus "
+                   "4 minutes ; s'il en reste, recliquez sur le bouton, les cellules déjà obtenues sont conservées.")
     b1, b2, b3 = st.columns([1, 1, 1])
     if b1.button("Tester une requête (1 cellule, 1 an)", key="wd_test"):
         try:
@@ -4365,7 +4397,10 @@ def _wind_section():
     if not res or res["name"] != name or res["n"] != len(df):
         return
     info = res["info"]
-    st.caption(f"Cellules obtenues : {info['done']} / {info['cells']}." + (f" {info['pending']} en attente : relancez le calcul." if info["pending"] else ""))
+    st.caption(f"Cellules obtenues : {info['done']} / {info['cells']}." + (f" {info['pending']} en attente : relancez le calcul." if info["pending"] else "")
+               + (f" {info['en_cache']} lues dans le cache des GEV (historique {res['y'][0]}-{res['y'][1]})." if "en_cache" in info else ""))
+    if info.get("cache_erreur"):
+        st.warning("Enregistrement du cache des GEV : " + str(info["cache_erreur"]) + " (les résultats de cette session restent valables).")
     for k, m in list(info["errors"].items())[:5]:
         st.warning(f"Cellule {k} : {m}")
     if info.get("queue_full"):
