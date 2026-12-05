@@ -57,6 +57,16 @@ class T(unittest.TestCase):
         self.assertEqual(out2["scenario_rafale_source"].iloc[0], "cache")
         self.assertAlmostEqual(out2["scenario_rafale_T"].iloc[0], rp_first, delta=0.2 * rp_first)
 
+    def test_levels_match_wind_fit(self):
+        from catmap import wind
+        d = daily()
+        ann = wind.annual_maxima(d)
+        par = eg.fit_cell(d)
+        ref = wind.return_levels_annual(ann, [10, 100])
+        got = eg.levels(par, [10, 100])
+        for r in (10, 100):
+            self.assertAlmostEqual(got[r], ref[r], delta=0.05 * ref[r])
+
     def test_fit_cell_short(self):
         s = daily()["2000-01-01":"2010-12-31"]
         self.assertIsNone(eg.fit_cell(s))
