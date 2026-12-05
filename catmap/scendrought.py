@@ -61,17 +61,9 @@ def annual_intensity_window(s: np.ndarray, years: np.ndarray, ref: np.ndarray, y
     return np.array([np.nanmax(roll[years == y]) if np.any(np.isfinite(roll[years == y])) else np.nan for y in y_list])
 
 
-def rp_of_value(annual: np.ndarray, ind: str, x: float) -> Optional[float]:
-    """Période de retour (ans, entre 1 et 10 000) de la valeur ``x`` : GEV de moments L sur la série annuelle (niveau : on ajuste −x), F = exp(−(1 − k(y − ξ)/α)^(1/k)),
-    T = 1/(1 − F). None si moins de 30 années ou série constante."""
-    a = np.asarray(annual, float)
-    a = a[np.isfinite(a)]
-    if len(a) < rf.MIN_YEARS or x is None or not np.isfinite(x):
-        return None
-    y = -a if ind == "niveau" else a
-    yo = -x if ind == "niveau" else x
-    loc, al, k = (float(v[0]) for v in rf.gev_fit(y[None, :]))
-    if al <= 1e-12:
+def rp_from_params(loc: float, al: float, k: float, yo: float) -> Optional[float]:
+    """Période de retour (ans, entre 1 et 10 000) de ``yo`` pour une GEV de paramètres (loc, échelle, forme) : F = exp(−(1 − k(y − ξ)/α)^(1/k)), T = 1/(1 − F)."""
+    if al <= 1e-12 or not np.isfinite(yo):
         return None
     if abs(k) < 1e-6:
         f = math.exp(-math.exp(-(yo - loc) / al))
@@ -81,6 +73,19 @@ def rp_of_value(annual: np.ndarray, ind: str, x: float) -> Optional[float]:
             return T_MAX if k > 0 else 1.0
         f = math.exp(-base ** (1.0 / k))
     return float(min(max(1.0 / max(1.0 - f, 1.0 / T_MAX), 1.0), T_MAX))
+
+
+def rp_of_value(annual: np.ndarray, ind: str, x: float) -> Optional[float]:
+    """Période de retour (ans, entre 1 et 10 000) de la valeur ``x`` : GEV de moments L sur la série annuelle (niveau : on ajuste −x).
+    None si moins de 30 années ou série constante."""
+    a = np.asarray(annual, float)
+    a = a[np.isfinite(a)]
+    if len(a) < rf.MIN_YEARS or x is None or not np.isfinite(x):
+        return None
+    y = -a if ind == "niveau" else a
+    yo = -x if ind == "niveau" else x
+    loc, al, k = (float(v[0]) for v in rf.gev_fit(y[None, :]))
+    return rp_from_params(loc, al, k, yo)
 
 
 def observed(theta: np.ndarray, years: np.ndarray, months: np.ndarray, idx: str, ind: str, start, end, ref_years=(dg.START_YEAR, dg.END_YEAR),
