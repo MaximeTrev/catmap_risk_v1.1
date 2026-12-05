@@ -65,6 +65,7 @@ from catmap import eventgust as eg
 from catmap import gustdiag as gdg
 from catmap import gustcache as gcc
 from catmap import gustjob as gjob
+from catmap import gustzone as gzn
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -4293,6 +4294,70 @@ def _wind_fit_viewer(res, algo):
                "à croiser avec votre jugement. Au-delà de la durée d'observation, la courbe est une extrapolation.")
 
 
+def _gust_zone_block() -> None:
+    """Précalcul en arrière-plan des GEV de rafale de toutes les mailles terrestres d'une zone, enregistrées dans le cache durable."""
+    import os
+    _help_line("Méthode et limites du précalcul de zone",
+               "**Mailles** : grille ERA5 de 0,25° ; sont retenues les mailles dont le centre est à moins de 15 km d'un pays (polygones LSIB, Earth Engine, utilisation non commerciale au regard "
+               "de l'abonnement). **Calcul** : pour chaque maille absente du cache, série journalière de rafale 1940-année dernière (une requête Copernicus à la fois, environ 40 s mesurées), "
+               "ajustement GEV (moments L, au moins 30 années), enregistrement aux paliers choisis dans le cache durable ; les mailles déjà en cache sont sautées : relancer reprend où l'on "
+               "s'est arrêté.\n\n**Limites** : plusieurs heures (France ≈ 700 mailles ≈ 8 h) à plusieurs jours (continent) ; l'hébergement peut mettre l'application en veille ou la "
+               "redémarrer : le cache enregistré aux paliers reste, il suffit de relancer. Les continents sont des boîtes englobantes : des mailles de pays voisins peuvent s'y ajouter. "
+               "Une zone qui franchit l'antiméridien est admise en boîte (ouest > est).\n\n" + refs_md("era5", "gev"), wide=True, label_style="font-size:.875rem")
+    c1, c2 = st.columns([2, 1])
+    cont = c1.selectbox("Raccourci : continent (remplit la boîte ci-dessous)", ["(aucun)"] + list(gzn.CONTINENTS), key="gz_cont")
+    if c2.button("Appliquer", key="gz_cont_ok") and cont != "(aucun)":
+        st.session_state["gz_per_mode"] = "Boîte sur une carte"
+        st.session_state["gz_box"] = gzn.CONTINENTS[cont]
+        st.rerun()
+    per = _scenario_perimeter("gz_")
+    k1, k2 = st.columns(2)
+    mx = int(k1.number_input("Mailles au maximum", min_value=1, max_value=200000, value=5000, step=500, key="gz_max"))
+    step = int(k2.select_slider("Palier d'enregistrement (% des mailles)", options=[1, 2, 5, 10, 20], value=5, key="gz_step"))
+    if st.button("Compter les mailles terrestres", key="gz_count"):
+        try:
+            ee_p, ee_a = _ee_credentials()
+            coast.init_ee(ee_p, ee_a)
+            with st.spinner("Sélection des mailles terrestres (Earth Engine)…"):
+                cells, trunc = gzn.land_cells(coast._ee(), per, mx)
+            st.session_state["gz_cells"] = (cells, trunc)
+        except Exception as e:                                      # noqa: BLE001
+            st.error(f"Mailles : {type(e).__name__} : {str(e)[:300]}")
+    got = st.session_state.get("gz_cells")
+    if got:
+        cells, trunc = got
+        h = len(cells) * 40 / 3600
+        st.caption(f"{len(cells)} mailles terrestres" + (f" (limite de {mx} atteinte : augmentez-la pour couvrir toute la zone)" if trunc else "")
+                   + f", soit environ {h:.1f} h au rythme mesuré de 40 s par maille (moins si certaines sont déjà en cache).")
+        if cells and st.button("Lancer le précalcul en arrière-plan", type="primary", key="gz_go"):
+            try:
+                client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+                cache = gcc.from_secrets(_secrets(), dict(os.environ))
+                if not cache.persistent:
+                    st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le précalcul serait perdu au redémarrage.")
+                elif not gzn.start(cells, client, cache, step):
+                    st.warning("Un précalcul est déjà en cours : voir ci-dessous.")
+            except Exception as e:                                  # noqa: BLE001
+                st.error(f"Précalcul : {type(e).__name__} : {str(e)[:300]}")
+    _gust_zone_view()
+
+
+@st.fragment(run_every=10)
+def _gust_zone_view() -> None:
+    js = gzn.state()
+    ss = st.session_state
+    if js["running"]:
+        ss["gz_was_running"] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} mailles parcourues ({js['skipped']} déjà en cache, {js['errors']} en échec)")
+        if st.button("Arrêter le précalcul", key="gz_stop"):
+            gzn.stop()
+    elif ss.pop("gz_was_running", False):
+        st.rerun()
+    if js["lines"]:
+        with st.expander("Journal du précalcul", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-30:]))
+
+
 def _wind_section():
     st.subheader("Vent et tempête")
     st.markdown("**Vent** : rafale (m/s) par période de retour, ajustée sur les maxima annuels de toutes les rafales (ERA5, monde). **Tempête** : mêmes "
@@ -4305,6 +4370,9 @@ def _wind_section():
                "des deux jeux de données sur leurs pages, puis ajoutez la clé dans les secrets."))
     with st.expander("Catalogue Copernicus (contrôle des paramètres, sans clé)"):
         _wind_catalogue_reader()
+    if ok_key:
+        with st.expander("Précalculer une zone dans le cache des GEV (pays, boîte ou continent)"):
+            _gust_zone_block()
     df, lat_c, lon_c, name = _points_input("wd_")
     if df is None:
         return
