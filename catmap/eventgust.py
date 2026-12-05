@@ -58,6 +58,12 @@ def fit_cell(daily: pd.Series) -> Optional[tuple]:
     return loc, al, k, int(len(ann)), int(ann.index.min()), int(ann.index.max())
 
 
+def levels(rec, rps) -> dict:
+    """Rafale par période de retour d'une GEV en cache (loc, échelle, forme, ...) : ``{rp: m/s}`` (même formule que ``wind.return_levels_annual``)."""
+    p = {"xi": rec[0], "alpha": rec[1], "k": rec[2]}
+    return {r: round(wind.gev_return_level(p, r), 2) for r in rps}
+
+
 def build_event_request(lat: float, lon: float, start: date, end: date) -> dict:
     return {"variable": [wind.GUST_VAR], "location": {"longitude": float(lon), "latitude": float(lat)},
             "date": [f"{start.isoformat()}/{end.isoformat()}"], "data_format": "csv"}
