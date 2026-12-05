@@ -5591,6 +5591,8 @@ def _scenario_section():
     c1, c2 = st.columns(2)
     d0 = c1.date_input("Début de la période", value=pd.Timestamp("2024-10-27").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d0")
     d1 = c2.date_input("Fin de la période", value=pd.Timestamp("2024-11-01").date(), min_value=pd.Timestamp("1950-01-01").date(), max_value=pd.Timestamp.today().date(), key="scn_d1")
+    st.caption("Données disponibles : ERA5-Land depuis le 01/01/1950 (horaire pour la pluie, le vent, l'inondation et les tempêtes ; mensuel pour la sécheresse, avec un décalage de quelques jours à quelques mois selon le jeu). "
+               "Les périodes de retour sont calculées sur 1951-2025.")
     per = _scenario_perimeter("scn_")
     if kind == "Sécheresse":
         _scenario_drought(d0, d1, per)
@@ -5601,6 +5603,11 @@ def _scenario_section():
     if kind != "Inondation":
         return
     st.markdown("**Inondation**")
+    _scenario_flood_body(d0, d1, per)
+
+
+def _scenario_flood_body(d0, d1, per) -> None:
+    """Pluie de l'événement (période de retour par maille), tableau de bord, puis stagnation et débordement sur un portefeuille. Utilisé par « Inondation » et par « Tempête / Ouragan »."""
     haz = st.multiselect("Aléas à estimer", ["Stagnation (ruissellement)", "Débordement"], default=["Stagnation (ruissellement)", "Débordement"], key="scn_haz")
     _help_line("Période de retour de l'événement (pluie, ERA5-Land)",
                "**Principe** : pour chaque maille ERA5-Land (≈ 11 km) du périmètre, on prend la pluie cumulée maximale de l'événement pour chaque durée (1, 3, 6, 24 h, 7 jours) sur la "
@@ -5799,11 +5806,13 @@ def _scenario_storm(kind: str, d0, d1, per) -> None:
     """Tempête / ouragan : catalogue d'événements, puis vent de l'événement (enveloppe horaire, période de retour) ; la pluie associée se rejoue avec « Inondation »."""
     st.markdown(f"**{kind}**")
     haz = st.multiselect("Aléas à rejouer", ["Vent", "Pluie (inondation)"], default=["Vent", "Pluie (inondation)"], key="scst_haz")
-    if "Pluie (inondation)" in haz:
-        st.caption("Pluie associée : rejouez-la avec « Inondation » sur la même période et le même périmètre (liaison directe : étape suivante).")
     _storm_catalogue(kind, d0, d1, per)
     if "Vent" in haz:
         _scenario_wind(d0, d1, per)
+    if "Pluie (inondation)" in haz:
+        st.markdown("**Pluie associée (inondation)**")
+        st.caption("Même période et même périmètre que ci-dessus : pluie de l'événement, période de retour, puis stagnation et débordement sur un portefeuille.")
+        _scenario_flood_body(d0, d1, per)
 
 
 def _scenario_wind(d0, d1, per) -> None:
