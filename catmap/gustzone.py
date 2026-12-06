@@ -19,13 +19,16 @@ from . import wind
 
 STEP = 0.25
 BUFFER_M = 15000
-CONTINENTS = {                                   # boîtes (sud, ouest, nord, est) : la sélection des mailles terrestres retire la mer ; débordements voisins possibles
-    "Europe": (34.0, -25.0, 72.0, 45.0),
-    "Afrique": (-35.0, -20.0, 38.0, 52.0),
-    "Asie": (-11.0, 25.0, 78.0, 180.0),
-    "Amérique du Nord": (7.0, -170.0, 84.0, -50.0),
-    "Amérique du Sud": (-56.0, -82.0, 13.0, -34.0),
-    "Océanie": (-48.0, 110.0, 0.0, 180.0),
+WORLD = (-90.0, -180.0, 90.0, 179.75)
+CONTINENTS = {                                   # boîtes (sud, ouest, nord, est) : la sélection retire la mer ; débordements voisins possibles (les mailles déjà en cache sont sautées)
+    "Europe": (34.0, -32.0, 82.0, 45.0),
+    "Afrique": (-60.0, -26.0, 38.0, 64.0),
+    "Asie": (-12.0, 25.0, 82.0, 179.75),
+    "Amérique du Nord": (7.0, -180.0, 84.0, -10.0),
+    "Amérique du Sud": (-60.0, -93.0, 13.0, -28.0),
+    "Océanie (Pacifique, à cheval sur l'antiméridien)": (-60.0, 60.0, 8.0, -93.0),
+    "Antarctique": (-90.0, -180.0, -60.0, 179.75),
+    "Monde entier (toutes les terres émergées)": WORLD,
 }
 
 
@@ -40,19 +43,44 @@ def grid(bbox) -> list:
     return [wind.cell_of(float(la), float(lo)) for la in lats for lo in lons if abs(la) <= 90]
 
 
-def land_cells(ee, per, max_cells: int = 60000) -> tuple:
-    """Mailles terrestres du périmètre (pays ou boîte) : ``(liste de (lat, lon), tronquée ?)``."""
+def _in_box(cell, s, w, n, e) -> bool:
+    la, lo = cell
+    return s - 1e-9 <= la <= n + 1e-9 and ((w <= lo <= e) if w <= e else (lo >= w or lo <= e))
+
+
+def raster_land_cells(ee, bbox, band_deg: float = 10.0, on_band=None) -> list:
+    """Mailles de 0,25° d'une boîte qui contiennent au moins un pixel terrestre ERA5-Land (0,1°, masque de température : valeurs sur terre seulement, Antarctique et Groenland compris),
+    lues par bandes de 10° de latitude (une requête Earth Engine par bande). Les îles plus petites qu'un pixel de 0,1° peuvent manquer : elles seront calculées à la demande."""
+    s, w, n, e = (float(v) for v in bbox)
+    land = (ee.ImageCollection("ECMWF/ERA5_LAND/MONTHLY_AGGR").first().select("temperature_2m").mask()
+            .reduceResolution(reducer=ee.Reducer.max(), maxPixels=1024).reproject(crs="EPSG:4326", crsTransform=[STEP, 0, -180 - STEP / 2, 0, -STEP, 90 + STEP / 2]))
+    ll = ee.Image.pixelLonLat().updateMask(land.gt(0))
+    parts = [(w, e)] if w <= e else [(w, 179.75), (-180.0, e)]
+    out: dict = {}
+    nb = int(np.ceil((n - s) / band_deg))
+    for k in range(nb):
+        a, b = s + k * band_deg, min(n, s + (k + 1) * band_deg)
+        for (x0, x1) in parts:
+            geom = ee.Geometry.Rectangle([x0 - 0.01, a - 0.01, x1 + 0.01, b + 0.01], None, False)
+            r = ll.reduceRegion(reducer=ee.Reducer.toList(), geometry=geom, crs="EPSG:4326", crsTransform=[STEP, 0, -180 - STEP / 2, 0, -STEP, 90 + STEP / 2], maxPixels=int(1e9)).getInfo()
+            for la, lo in zip(r.get("latitude") or [], r.get("longitude") or []):
+                c = wind.cell_of(float(la), float(lo))
+                if _in_box(c, s, w, n, e):
+                    out[c] = None
+        if on_band:
+            on_band(k + 1, nb)
+    return sorted(out)
+
+
+def land_cells(ee, per, on_band=None) -> list:
+    """Mailles terrestres du périmètre : boîte (masque terrestre ERA5-Land) ou pays (polygones LSIB élargis de 15 km, mailles dont le centre est dans la zone)."""
+    if per.bbox is not None:
+        return raster_land_cells(ee, per.bbox, on_band=on_band)
     lsib = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017")
-    if per.bbox is None:
-        fc = lsib.filter(ee.Filter.inList("country_na", list(per.countries)))
-        region = fc.geometry().buffer(BUFFER_M, 2000)
-        b = region.bounds().getInfo()["coordinates"][0]
-        bbox = (min(p[1] for p in b), min(p[0] for p in b), max(p[1] for p in b), max(p[0] for p in b))
-    else:
-        bbox = per.bbox
-        s, w, n, e = bbox
-        rect = ee.Geometry.Rectangle([w, s, e, n], None, False) if w <= e else None
-        region = (lsib.filterBounds(rect) if rect is not None else lsib).geometry().buffer(BUFFER_M, 2000)
+    fc = lsib.filter(ee.Filter.inList("country_na", list(per.countries)))
+    region = fc.geometry().buffer(BUFFER_M, 2000)
+    b = region.bounds().getInfo()["coordinates"][0]
+    bbox = (min(p[1] for p in b), min(p[0] for p in b), max(p[1] for p in b), max(p[0] for p in b))
     cand = list(dict.fromkeys(grid(bbox)))
     keep = []
     for a in range(0, len(cand), 2000):
@@ -60,8 +88,9 @@ def land_cells(ee, per, max_cells: int = 60000) -> tuple:
         pts = [ee.Feature(ee.Geometry.Point([float(lo), float(la)]), {"i": a + k}) for k, (la, lo) in enumerate(part)]
         res = ee.FeatureCollection(pts).filterBounds(region).getInfo()
         keep += [int(f["properties"]["i"]) for f in res.get("features", [])]
-    cells = [cand[i] for i in sorted(keep)]
-    return cells[:max_cells], len(cells) > max_cells
+        if on_band:
+            on_band(min(a + 2000, len(cand)), len(cand))
+    return [cand[i] for i in sorted(keep)]
 
 
 _LOCK = threading.Lock()
