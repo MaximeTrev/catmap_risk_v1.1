@@ -4298,37 +4298,36 @@ def _gust_zone_block() -> None:
     """Précalcul en arrière-plan des GEV de rafale de toutes les mailles terrestres d'une zone, enregistrées dans le cache durable."""
     import os
     _help_line("Méthode et limites du précalcul de zone",
-               "**Mailles** : grille ERA5 de 0,25° ; sont retenues les mailles dont le centre est à moins de 15 km d'un pays (polygones LSIB, Earth Engine, utilisation non commerciale au regard "
-               "de l'abonnement). **Calcul** : pour chaque maille absente du cache, série journalière de rafale 1940-année dernière (une requête Copernicus à la fois, environ 40 s mesurées), "
+               "**Mailles** : grille ERA5 de 0,25°. Boîte ou continent : mailles contenant au moins un pixel terrestre ERA5-Land (masque terre/mer lu dans Earth Engine, utilisation non commerciale au regard "
+               "de l'abonnement) ; pays : centre à moins de 15 km d'un pays (polygones LSIB). Earth Engine ne sert qu'à la géographie : les rafales viennent uniquement de Copernicus. **Calcul** : pour chaque maille absente du cache, série journalière de rafale 1940-année dernière (une requête Copernicus à la fois, environ 40 s mesurées), "
                "ajustement GEV (moments L, au moins 30 années), enregistrement aux paliers choisis dans le cache durable ; les mailles déjà en cache sont sautées : relancer reprend où l'on "
                "s'est arrêté.\n\n**Limites** : plusieurs heures (France ≈ 700 mailles ≈ 8 h) à plusieurs jours (continent) ; l'hébergement peut mettre l'application en veille ou la "
-               "redémarrer : le cache enregistré aux paliers reste, il suffit de relancer. Les continents sont des boîtes englobantes : des mailles de pays voisins peuvent s'y ajouter. "
-               "Une zone qui franchit l'antiméridien est admise en boîte (ouest > est).\n\n" + refs_md("era5", "gev"), wide=True, label_style="font-size:.875rem")
+               "redémarrer : le cache enregistré aux paliers reste, il suffit de relancer. Les continents sont des boîtes englobantes qui se recouvrent : les mailles déjà calculées sont sautées, et « Monde entier » en dernier ferme les trous. "
+               "Les îles plus petites qu'un pixel de 0,1° peuvent manquer : elles seront calculées à la demande. Une boîte à cheval sur l'antiméridien est admise (ouest > est).\n\n" + refs_md("era5", "gev"), wide=True, label_style="font-size:.875rem")
     c1, c2 = st.columns([2, 1])
     cont = c1.selectbox("Raccourci : continent (remplit la boîte ci-dessous)", ["(aucun)"] + list(gzn.CONTINENTS), key="gz_cont")
     if c2.button("Appliquer", key="gz_cont_ok") and cont != "(aucun)":
         st.session_state["gz_per_mode"] = "Boîte sur une carte"
         st.session_state["gz_box"] = gzn.CONTINENTS[cont]
+        st.session_state["gz_map_n"] = st.session_state.get("gz_map_n", 0) + 1
+        st.session_state.pop("gz_cells", None)
         st.rerun()
     per = _scenario_perimeter("gz_")
-    k1, k2 = st.columns(2)
-    mx = int(k1.number_input("Mailles au maximum", min_value=1, max_value=200000, value=5000, step=500, key="gz_max"))
-    step = int(k2.select_slider("Palier d'enregistrement (% des mailles)", options=[1, 2, 5, 10, 20], value=5, key="gz_step"))
+    step = int(st.select_slider("Palier d'enregistrement (% des mailles)", options=[1, 2, 5, 10, 20], value=5, key="gz_step"))
     if st.button("Compter les mailles terrestres", key="gz_count"):
         try:
             ee_p, ee_a = _ee_credentials()
             coast.init_ee(ee_p, ee_a)
-            with st.spinner("Sélection des mailles terrestres (Earth Engine)…"):
-                cells, trunc = gzn.land_cells(coast._ee(), per, mx)
-            st.session_state["gz_cells"] = (cells, trunc)
+            with st.spinner("Sélection des mailles terrestres (Earth Engine, géographie seulement : les rafales viennent de Copernicus)…"):
+                cells = gzn.land_cells(coast._ee(), per)
+            st.session_state["gz_cells"] = cells
         except Exception as e:                                      # noqa: BLE001
             st.error(f"Mailles : {type(e).__name__} : {str(e)[:300]}")
     got = st.session_state.get("gz_cells")
     if got:
-        cells, trunc = got
+        cells = got
         h = len(cells) * 40 / 3600
-        st.caption(f"{len(cells)} mailles terrestres" + (f" (limite de {mx} atteinte : augmentez-la pour couvrir toute la zone)" if trunc else "")
-                   + f", soit environ {h:.1f} h au rythme mesuré de 40 s par maille (moins si certaines sont déjà en cache).")
+        st.caption(f"{len(cells)} mailles terrestres, soit environ " + (f"{h:.1f} h" if h < 48 else f"{h / 24:.0f} jours") + " au rythme mesuré de 40 s par maille, une requête à la fois (moins si certaines sont déjà en cache).")
         if cells and st.button("Lancer le précalcul en arrière-plan", type="primary", key="gz_go"):
             try:
                 client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
@@ -5641,8 +5640,8 @@ def _lsib_names(project: str) -> list:
     return sorted(coast._ee().FeatureCollection("USDOS/LSIB_SIMPLE/2017").aggregate_array("country_na").getInfo())
 
 
-def _box_picker(key: str):
-    """Carte avec outil rectangle (aucune limite de taille) ; renvoie (sud, ouest, nord, est) ou None."""
+def _box_picker(key: str, box=None):
+    """Carte avec outil rectangle (aucune limite de taille) ; renvoie (sud, ouest, nord, est) ou None. ``box`` : boîte courante, tracée en rectangle sur la carte (cadrage automatique)."""
     try:
         import folium
         from folium.plugins import Draw
@@ -5651,6 +5650,12 @@ def _box_picker(key: str):
         st.caption("streamlit-folium absent : saisissez la boîte à la main.")
         return None
     m = folium.Map(location=[30, 10], zoom_start=2, world_copy_jump=True)
+    if box:
+        s_, w_, n_, e_ = (float(v) for v in box)
+        parts = [(w_, e_)] if w_ <= e_ else [(w_, 180.0), (-180.0, e_)]                      # à cheval sur l'antiméridien : deux rectangles
+        for x0, x1 in parts:
+            folium.Rectangle(bounds=[[s_, x0], [n_, x1]], color="#d9534f", weight=2, fill=True, fill_opacity=0.12).add_to(m)
+        m.fit_bounds([[s_, min(x0 for x0, _ in parts)], [n_, max(x1 for _, x1 in parts)]])
     Draw(export=False, draw_options={"polyline": False, "polygon": False, "circle": False, "marker": False, "circlemarker": False, "rectangle": True},
          edit_options={"edit": False, "remove": True}).add_to(m)
     out = st_folium(m, height=420, returned_objects=["last_active_drawing"], key=key, use_container_width=True)
@@ -5678,7 +5683,8 @@ def _scenario_perimeter(prefix: str):
         else:
             ctry = [x.strip() for x in st.text_input("Pays (séparés par des virgules)", key=prefix + "per_ctry_txt").split(",") if x.strip()]
         return scn.Perimeter(countries=list(ctry))
-    drawn = _box_picker(prefix + "per_map")
+    b0 = st.session_state.get(prefix + "box", (35.0, -10.0, 60.0, 30.0))
+    drawn = _box_picker(prefix + f"per_map{st.session_state.get(prefix + 'map_n', 0)}", b0)
     if drawn:
         st.session_state[prefix + "box"] = drawn
     b = st.session_state.get(prefix + "box", (35.0, -10.0, 60.0, 30.0))
@@ -5950,6 +5956,7 @@ def _apply_storm(sug: dict) -> None:
     ss["scn_d1"] = min(sug["end"], pd.Timestamp.today().date())
     ss["scn_per_mode"] = "Boîte sur une carte"
     ss["scn_box"] = tuple(sug["bbox"])
+    ss["scn_map_n"] = ss.get("scn_map_n", 0) + 1                    # nouvelle carte : le rectangle dessiné avant ne remplace pas la boîte suggérée
 
 
 def _scenario_storm(kind: str, d0, d1, per) -> None:
