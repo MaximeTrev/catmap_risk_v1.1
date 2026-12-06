@@ -78,42 +78,41 @@ class T(unittest.TestCase):
             r = gz.run([(1.0, 1.0), (2.0, 2.0)], None, cache, sleep=lambda s: None)
         self.assertEqual((r["echecs"], r["calculees"]), (1, 1))
 
-    def test_land_cells_with_fake_ee(self):
-        class Fake:
-            def __init__(self, items=None):
-                self.items = items
-            def filterBounds(self, g):
-                return self
-            def getInfo(self):
-                return {"features": [{"properties": {"i": i}} for i in range(0, len(self.items), 2)]}
-        class EE:
-            class Geometry:
-                @staticmethod
-                def Rectangle(*a, **k):
-                    return object()
-                @staticmethod
-                def Point(*a):
-                    return a
-            class Feature:
-                def __init__(self, g, p):
-                    self.p = p
-            class Filter:
-                @staticmethod
-                def inList(*a):
-                    return None
-            class FeatureCollection:
-                def __new__(cls, x):
-                    if isinstance(x, list):
-                        return Fake(x)
-                    reg = mock.MagicMock()
-                    reg.filterBounds.return_value = reg
-                    reg.filter.return_value = reg
-                    reg.geometry.return_value.buffer.return_value = object()
-                    return reg
+    def test_raster_land_cells(self):
+        ee = mock.MagicMock()
+        ee.Image.pixelLonLat.return_value.updateMask.return_value.reduceRegion.return_value.getInfo.return_value = {
+            "latitude": [48.5, 48.5, 48.5, 60.0, -80.0], "longitude": [2.25, 2.25, 2.5, 2.25, 10.0]}
+        cells = gz.raster_land_cells(ee, (48.0, 2.0, 49.0, 3.0), band_deg=10.0)
+        self.assertEqual(cells, [(48.5, 2.25), (48.5, 2.5)])         # doublons et mailles hors boîte retirés
+        called = ee.Image.pixelLonLat.return_value.updateMask.return_value.reduceRegion.call_count
+        self.assertEqual(called, 1)
+        w = gz.raster_land_cells(ee, gz.WORLD)
+        self.assertEqual(ee.Image.pixelLonLat.return_value.updateMask.return_value.reduceRegion.call_count, 1 + 18)   # 18 bandes de 10°
+        self.assertTrue(all(-90 <= c[0] <= 90 for c in w))
+
+    def test_raster_antimeridian_two_parts(self):
+        ee = mock.MagicMock()
+        rr = ee.Image.pixelLonLat.return_value.updateMask.return_value.reduceRegion
+        rr.return_value.getInfo.side_effect = [{"latitude": [-17.0], "longitude": [179.75]}, {"latitude": [-17.0], "longitude": [-179.75]}]
+        cells = gz.raster_land_cells(ee, (-20.0, 175.0, -15.0, -175.0))
+        self.assertEqual(rr.call_count, 2)
+        self.assertEqual(cells, [(-17.0, -179.75), (-17.0, 179.75)])
+
+    def test_continents_cover_every_longitude_and_latitude(self):
+        boxes = [v for k, v in gz.CONTINENTS.items() if not k.startswith("Monde")]
+        for la, lo in [(78.9, 12.0), (64.0, -22.0), (71.0, -178.0), (65.0, 178.0), (-54.8, -68.3), (-46.0, 170.0), (19.6, -155.5), (-77.8, 166.7), (14.9, -23.6), (38.7, -27.2), (71.3, -25.0), (-49.3, 69.5), (-54.5, 158.9), (-54.4, 3.4), (-54.3, -36.6), (-17.6, -149.4), (-27.1, -109.4), (-25.0, -130.1), (1.9, -157.4), (-17.7, 178.0), (-21.0, -175.0), (-0.7, -90.5), (-37.1, -12.3), (83.6, -30.0), (80.0, 55.0), (-62.0, -58.0), (71.0, -179.5)]:
+            self.assertTrue(any(gz._in_box((la, lo), *b) for b in boxes), (la, lo))
+
+    def test_country_path_with_fake_ee(self):
+        ee = mock.MagicMock()
+        ee.FeatureCollection.return_value.filter.return_value.geometry.return_value.buffer.return_value.bounds.return_value.getInfo.return_value = {
+            "coordinates": [[[5.5, 49.4], [6.6, 49.4], [6.6, 50.2], [5.5, 50.2]]]}
+        n = []
+        ee.FeatureCollection.return_value.filterBounds.return_value.getInfo.return_value = {"features": [{"properties": {"i": 0}}, {"properties": {"i": 3}}]}
         from catmap import scenario as scn
-        cells, trunc = gz.land_cells(EE, scn.Perimeter(bbox=(48.0, 2.0, 48.5, 2.5)), max_cells=3)
-        self.assertEqual(len(cells), 3)
-        self.assertTrue(trunc)
+        cells = gz.land_cells(ee, scn.Perimeter(countries=["Luxembourg"]), on_band=lambda a, b: n.append((a, b)))
+        self.assertEqual(len(cells), 2)
+        self.assertTrue(n)
 
     def test_background(self):
         cache = gc.Cache(MemStore())
