@@ -67,6 +67,15 @@ class T(unittest.TestCase):
         for r in (10, 100):
             self.assertAlmostEqual(got[r], ref[r], delta=0.05 * ref[r])
 
+    def test_severity_and_p98(self):
+        self.assertEqual(eg.severity(20.0, 25.0), 0.0)
+        self.assertAlmostEqual(eg.severity(30.0, 25.0), 0.2 ** 3)
+        self.assertIsNone(eg.severity(None, 25.0))
+        self.assertIsNone(eg.severity(30.0, float("nan")))
+        par = eg.fit_cell(daily())
+        self.assertEqual(len(par), 7)
+        self.assertGreater(par[6], 0)
+
     def test_fit_cell_short(self):
         s = daily()["2000-01-01":"2010-12-31"]
         self.assertIsNone(eg.fit_cell(s))
