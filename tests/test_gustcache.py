@@ -46,7 +46,10 @@ class T(unittest.TestCase):
         self.assertEqual(gc.decode(gc.encode(rec)).keys(), rec.keys())
         back = gc.decode(gc.encode(rec))[(48.25, 2.0)]
         self.assertAlmostEqual(back[0], 30.0, 4)
-        self.assertEqual(back[3:], (80, 1940, 2025))
+        self.assertEqual(back[3:6], (80, 1940, 2025))
+        self.assertTrue(back[6] != back[6])                           # p98 absent : NaN
+        rec2 = {(48.25, 2.0): (30.0, 3.0, -0.1, 80, 1940, 2025, 21.5)}
+        self.assertAlmostEqual(gc.decode(gc.encode(rec2))[(48.25, 2.0)][6], 21.5, 4)
         self.assertEqual(gc.tile_of((48.25, 2.0)), "gust/t_+40_+000.npz")
         self.assertEqual(gc.tile_of((-33.5, -70.75)), "gust/t_-40_-080.npz")
 
