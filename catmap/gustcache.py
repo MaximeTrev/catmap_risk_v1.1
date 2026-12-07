@@ -19,7 +19,7 @@ import numpy as np
 
 TILE = 10
 PREFIX = "gust"
-FIELDS = ("loc", "alpha", "k", "n", "y0", "y1")
+FIELDS = ("loc", "alpha", "k", "n", "y0", "y1", "p98")
 LOCAL_DIR = Path(tempfile.gettempdir()) / "catmap_gust_cache"
 BASE_FILE = Path("data") / "gust" / "gust_gev.npz"
 
@@ -32,19 +32,25 @@ def tile_of(cell) -> str:
 
 def encode(records: dict) -> bytes:
     cells = sorted(records)
-    a = np.array([[c[0], c[1]] + list(records[c]) for c in cells], dtype="float64").reshape(-1, 8)
+    rows = []
+    for c in cells:
+        r = list(records[c])
+        r += [float("nan")] * (7 - len(r))                           # anciennes mailles sans percentile 98
+        rows.append([c[0], c[1]] + r)
+    a = np.array(rows, dtype="float64").reshape(-1, 9)
     buf = io.BytesIO()
     np.savez_compressed(buf, lat=a[:, 0].astype("float32"), lon=a[:, 1].astype("float32"), loc=a[:, 2].astype("float32"), alpha=a[:, 3].astype("float32"),
-                        k=a[:, 4].astype("float32"), n=a[:, 5].astype("int16"), y0=a[:, 6].astype("int16"), y1=a[:, 7].astype("int16"))
+                        k=a[:, 4].astype("float32"), n=a[:, 5].astype("int16"), y0=a[:, 6].astype("int16"), y1=a[:, 7].astype("int16"), p98=a[:, 8].astype("float32"))
     return buf.getvalue()
 
 
 def decode(data: bytes) -> dict:
     z = np.load(io.BytesIO(data))
     out = {}
+    has98 = "p98" in z.files
     for i in range(len(z["lat"])):
         out[(round(float(z["lat"][i]), 2), round(float(z["lon"][i]), 2))] = (float(z["loc"][i]), float(z["alpha"][i]), float(z["k"][i]),
-                                                                            int(z["n"][i]), int(z["y0"][i]), int(z["y1"][i]))
+                                                                            int(z["n"][i]), int(z["y0"][i]), int(z["y1"][i]), float(z["p98"][i]) if has98 else float("nan"))
     return out
 
 
@@ -144,9 +150,9 @@ class Cache:
         rec = self._tile(tile_of(cell)).get(cell)
         return rec if rec is not None else self.base.get(cell)
 
-    def put(self, cell, loc: float, alpha: float, k: float, n: int, y0: int, y1: int) -> None:
+    def put(self, cell, loc: float, alpha: float, k: float, n: int, y0: int, y1: int, p98: float = float("nan")) -> None:
         name = tile_of(cell)
-        self._tile(name)[cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1))
+        self._tile(name)[cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1), float(p98))
         self.dirty.add(name)
 
     def flush(self) -> int:
