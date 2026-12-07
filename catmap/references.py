@@ -4,6 +4,19 @@ Seules des références dont les éléments sont connus avec certitude sont cit�
 le producteur et l'identifiant du jeu sont donnés. À faire relire avant tout usage dans une publication."""
 
 REFS = {
+    "beaufort": ["Met Office. *Beaufort wind force scale* (force 8 « gale » dès 17 m/s ; force 10 « storm » dès 25 m/s ; force 11 « violent storm » dès 29 m/s ; "
+                 "force 12 « hurricane » dès 33 m/s). https://metoffice.gov.uk/guide/weather/marine/beaufort-scale"],
+    "nccs_hail": ["NCCS (Suisse). *Hail Climate Switzerland – Return periods* : tous les 50 ans, des grêlons d'au moins 3 cm sur une toiture de référence de 100 m² ; tous les "
+                  "20 ans, 5 à 6 cm par km² (± 0,5 à 1 cm). https://www.nccs.admin.ch/nccs/en/home/the-nccs/priority-themes/hail-climate-switzerland/return-periods.html"],
+    "ehrensperger_hail": ["Ehrensperger, G., Meyer, V. K., Falkensteiner, M.-A., & Hell, T. *From Radar to Risk: Building a High-Resolution Hail Database for Austria and "
+                          "Estimating Risk Through the Integration of Distributional Neural Networks into the Metastatistical Framework.* arXiv:2507.06429 (niveaux de retour "
+                          "des grêlons de 3, 4 et 5 cm)."],
+    "thinkhazard": ["GFDRR. *ThinkHazard! – Hazard classification* (classes très faible, faible, moyen, élevé selon des périodes de retour et des seuils d'intensité par aléa). "
+                    "https://gfdrr.github.io/thinkhazard/hazard-classification"],
+    "climada": ["Aznar-Siguan, G., & Bresch, D. N. (2019). CLIMADA v1: a global weather and climate risk assessment platform. *Geoscientific Model "
+                "Development*, 12, 3085. https://gmd.copernicus.org/articles/12/3085/2019/"],
+    "ccr_rga": ["SDES (Ministère de la Transition écologique). *Chiffres clés des risques naturels, fiche 23 : retrait-gonflement des argiles* "
+                "(coût moyen par sinistre d'environ 21 000 € par maison en France, 1990-2015, source CCR ; coût assuré cumulé 1995-2019 d'un peu plus de 12 Md€ de 2023)."],
     "gev": ["Hosking, J. R. M. (1990). L-moments: analysis and estimation of distributions using linear combinations of order statistics. "
             "*Journal of the Royal Statistical Society, Series B*, 52(2), 105–124.",
             "Coles, S. (2001). *An Introduction to Statistical Modeling of Extreme Values*. Springer, London."],
