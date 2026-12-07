@@ -64,8 +64,10 @@ from catmap import eventwind as ew
 from catmap import eventgust as eg
 from catmap import gustdiag as gdg
 from catmap import gustcache as gcc
+from catmap import globalrisk as gr_
 from catmap import gustjob as gjob
 from catmap import gustzone as gzn
+from catmap import geocountry as gcn
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
@@ -2883,6 +2885,72 @@ def _dmg_parse_jrc(data: bytes, filename: str):
     return dmg.parse_jrc(data, filename)
 
 
+_AUTO_CTRY = "(déduire des coordonnées)"
+_AUTO_AREA = "(surface unique pour tous les points)"
+
+
+def _latlon_cols(df):
+    low = {str(c).lower(): c for c in df.columns}
+    la = next((low[k] for k in ("lat_f", "latitude", "lat") if k in low), None)
+    lo = next((low[k] for k in ("lon_f", "longitude", "long", "lon", "lng") if k in low), None)
+    return la, lo
+
+
+def _country_select(container, base_cols, key: str):
+    """Colonne pays : colonne du fichier, « déduire des coordonnées » (pays par Earth Engine, polygones LSIB) ou aucune. Renvoie le choix (None si aucune)."""
+    g = _guess_col(base_cols, ("pays_iso2", "pays_iso", "iso2", "iso3", "country", "pays"))
+    ch_ = container.selectbox("Colonne pays (ISO ou nom anglais)", ["(aucune)", _AUTO_CTRY] + list(base_cols), key=key, index=g if g == 0 else g + 1,
+                              help="« Déduire des coordonnées » : pays de chaque point par les polygones LSIB (Earth Engine, utilisation non commerciale au regard de l'abonnement), "
+                                   "points arrondis à 0,05° ; près d'une frontière, un point peut être rattaché au pays voisin.")
+    return None if ch_ == "(aucune)" else ch_
+
+
+def _area_select(container, base_cols, key: str):
+    """Colonne de surface : colonne du fichier ou surface unique pour tous les points (saisie en m²)."""
+    idx = max(0, _guess_col(base_cols, ("surface", "area", "m2", "m²"), False) - 1)
+    ch_ = container.selectbox("Colonne de surface (m²)", [_AUTO_AREA] + list(base_cols), key=key, index=idx + 1)
+    if ch_ == _AUTO_AREA:
+        container.number_input("Surface unique (m²) appliquée à chaque point", min_value=1.0, value=100.0, step=10.0, key=key + "_m2")
+    return ch_
+
+
+def _resolve_value_cols(base, mode: str, country_col, area_col, area_key: str, need_country=None, latlon=None):
+    """Matérialise le pays déduit des coordonnées et la surface unique en colonnes de ``base`` juste avant le calcul de la valeur exposée."""
+    if need_country is None:
+        need_country = mode == "jrc_area"
+    if country_col == _AUTO_CTRY:
+        if need_country:
+            la, lo = latlon if latlon else _latlon_cols(base)
+            if la is None:
+                raise dmg.DamageError("Pays déduit des coordonnées : colonnes latitude / longitude introuvables dans le fichier.")
+            ck = (len(base), round(float(pd.to_numeric(base[la], errors="coerce").sum()), 3), round(float(pd.to_numeric(base[lo], errors="coerce").sum()), 3))
+            got = st.session_state.get("_ctry_cache")
+            if got and got[0] == ck:
+                names = got[1]
+            else:
+                ee_p, ee_a = _ee_credentials()
+                coast.init_ee(ee_p, ee_a)
+                with st.spinner("Pays des points (Earth Engine, géographie seulement)…"):
+                    names = gcn.country_names(coast._ee(), base[la], base[lo])
+                st.session_state["_ctry_cache"] = (ck, names)
+            base = base.copy()
+            base["pays_deduit"] = names.to_numpy()
+            n_unk = int((names == "").sum())
+            if n_unk:
+                st.warning(f"{n_unk} point(s) : pays non trouvé (mer ou hors polygones) : valeur JRC indisponible pour eux.")
+            country_col = "pays_deduit"
+        else:
+            country_col = None
+    if area_col == _AUTO_AREA:
+        if mode in ("area", "jrc_area"):
+            base = base.copy()
+            base["surface_unique_m2"] = float(st.session_state.get(area_key + "_m2", 100.0))
+            area_col = "surface_unique_m2"
+        else:
+            area_col = None
+    return base, country_col, area_col
+
+
 _DMG_VALUE_MODES = {
     "col": "Valeur de chaque point : colonne du CSV (en €)",
     "area": "Surface (colonne, m²) × valeur de remplacement saisie (€/m²)",
@@ -4110,10 +4178,8 @@ def _wind_damage(res, df_cols, key_ok_jrc):
         d1, d2 = st.columns(2)
         type_col = d1.selectbox("Colonne du type d'actif (facultatif)", ["(aucune)"] + base_cols, key="wd_typecol",
                                 index=_guess_col(base_cols, ("type", "categ", "activ", "naf")))
-        country_col = d2.selectbox("Colonne pays (ISO ou nom anglais)", ["(aucune)"] + base_cols, key="wd_ctry",
-                                   index=_guess_col(base_cols, ("pays_iso2", "pays_iso", "iso2", "iso3", "country", "pays")))
+        country_col = _country_select(d2, base_cols, "wd_ctry")
         type_col = None if type_col == "(aucune)" else type_col
-        country_col = None if country_col == "(aucune)" else country_col
         jrc, jerr = _dmg_jrc_local()
         jrc_ok = bool(jrc and jrc["maxdmg"] and country_col)
         modes = (["jrc_area"] if jrc_ok else []) + ["area", "col", "const"]
@@ -4127,13 +4193,14 @@ def _wind_damage(res, df_cols, key_ok_jrc):
         elif mode == "const":
             const = st.number_input("Valeur exposée par point (€)", min_value=0.0, value=0.0, step=100000.0, key="wd_const")
         else:
-            area_col = st.selectbox("Colonne de surface (m²)", base_cols, key="wd_area", index=max(0, _guess_col(base_cols, ("surface", "area", "m2", "m²"), False) - 1))
+            area_col = _area_select(st, base_cols, "wd_area")
             if mode == "area":
                 unit_value = st.number_input("Valeur de remplacement (€/m²)", min_value=0.0, value=0.0, step=50.0, key="wd_unit")
         if st.button("Calculer les dommages", type="primary", key="wd_dmg_calc"):
             try:
                 curve = dmg.emanuel_curve(v_t, v_h)
                 base = out_df.reset_index(drop=True)
+                base, country_col, area_col = _resolve_value_cols(base, mode, country_col, area_col, "wd_area")
                 classes = dmg.asset_class_series(base, type_col, default_cls)
                 values = dmg.exposed_value(base, mode, value_col, area_col, unit_value, const, country_col, classes, jrc, "total")
                 curves = {c: curve for c in classes.dropna().unique()}
@@ -6075,6 +6142,129 @@ def _gust_diag_output() -> None:
         st.caption("Aucun diagnostic lancé depuis le démarrage de l'application.")
 
 
+def _scenario_gust_damage(res_: pd.DataFrame, lat_c: str, lon_c: str) -> None:
+    """Dommages de l'événement : taux d'Emanuel (2011) de l'indicateur de vent × valeur exposée, et perte du portefeuille aux périodes de retour de rafale (GEV du cache) pour situer l'événement.
+    Une seule valeur par point et par indicateur : pas de perte annuelle moyenne."""
+    gcol = eg.COLS[1]
+    if gcol not in res_.columns or not (res_["scenario_rafale_statut"] == "ok").any():
+        return
+    st.markdown("**Dommages de l'événement (vent)**")
+    _help_line("Méthode des dommages (vent)",
+               "Perte = taux de dommage(vitesse de vent) × valeur exposée, avec la fonction d'**Emanuel (2011)** `x³/(1+x³)`, x = (v − v_seuil)/(v_mi − v_seuil). **Indicateurs** : la rafale ERA5 "
+               "(Copernicus, maximum de la période, maille de 28 km) et/ou le vent moyen horaire maximal ERA5-Land (0,1°) du portefeuille ; les pertes sont calculées séparément pour chacun, "
+               "**sans les combiner** : aucune méthode combinant les deux n'a été retrouvée dans la littérature consultée, et aucun calage sur des pertes observées n'est disponible ici.\n\n"
+               "**Situer l'événement** : pour la rafale, la perte du portefeuille est aussi calculée aux périodes de retour 2 à 200 ans à partir de la GEV de chaque maille (cache), en supposant la "
+               "**même** période de retour en tous les points (corrélation spatiale parfaite, hypothèse prudente) ; la période de retour de la perte de l'événement est interpolée dans cette courbe, à titre indicatif.\n\n"
+               "**Indice de sévérité** (Klawa et Ulbrich 2003 ; Cusack 2023 ; Moemken et al. 2024) : (v / v98 − 1)³ si la rafale dépasse le percentile 98 local v98 de la rafale journalière maximale (calculé sur l'historique 1940-année dernière et enregistré dans le cache), sinon 0 ; "
+               "colonnes `scenario_rafale_p98_ms` et `scenario_rafale_indice`, moyenne pondérée par la valeur exposée ci-dessous. Fonction croissante de la rafale : même période de retour que la rafale, mais comparable d'un lieu à l'autre ; non convertible en euros sans calage sur des pertes observées.\n\n"
+               "**Limites** : fonction d'Emanuel définie sur le vent soutenu (1 min) des cyclones tropicaux américains : à recaler pour l'Europe (seuils modifiables) ; valeur exposée à fournir.\n\n"
+               + refs_md("emanuel", "jrc_damage"), wide=True, label_style="font-size:.875rem")
+    base = res_.reset_index(drop=True)
+    metrics = {"rafale": (gcol, "Rafale ERA5 (Copernicus)")}
+    wres = st.session_state.get("scw_pres")
+    if wres is not None and len(wres) == len(base) and "scenario_vent_max_ms" in wres.columns:
+        base["scenario_vent_max_ms"] = pd.to_numeric(wres["scenario_vent_max_ms"], errors="coerce").to_numpy()
+        metrics["vent"] = ("scenario_vent_max_ms", "Vent moyen horaire maximal (ERA5-Land)")
+    else:
+        st.caption("Pour comparer aussi au vent moyen horaire, estimez d'abord « le vent aux points » (bouton ci-dessus, même portefeuille).")
+    sel = st.multiselect("Indicateur(s) de vent", list(metrics), default=["rafale"], key="sg_metrics", format_func=lambda k: metrics[k][1])
+    base_cols = list(base.columns)
+    c1, c2, c3 = st.columns(3)
+    v_t = _num_help(c1, "Seuil de dommage (m/s)", "Vitesse en dessous de laquelle le taux de dommage est nul (valeur par défaut : calibration CLIMADA États-Unis).", min_value=5.0, max_value=60.0, value=25.7, step=0.5, key="sg_vt")
+    v_h = _num_help(c2, "Vitesse de mi-dommage (m/s)", "Vitesse pour laquelle 50 % de la valeur exposée est détruite.", min_value=20.0, max_value=150.0, value=74.7, step=0.5, key="sg_vh")
+    default_cls = c3.selectbox("Type d'actif par défaut", list(dmg.CLASSES), key="sg_cls", index=list(dmg.CLASSES).index("commercial"), format_func=lambda k: dmg.CLASS_LABELS[k])
+    d1, d2 = st.columns(2)
+    type_col = d1.selectbox("Colonne du type d'actif (facultatif)", ["(aucune)"] + base_cols, key="sg_typecol", index=_guess_col(base_cols, ("type", "categ", "activ", "naf")))
+    country_col = _country_select(d2, base_cols, "sg_ctry")
+    type_col = None if type_col == "(aucune)" else type_col
+    jrc, _ = _dmg_jrc_local()
+    modes = (["jrc_area"] if (jrc and jrc["maxdmg"] and country_col) else []) + ["area", "col", "const"]
+    mode = st.radio("Valeur exposée", modes, key="sg_mode", format_func=lambda m: _DMG_VALUE_MODES[m])
+    value_col = area_col = None
+    unit_value = const = 0.0
+    if mode == "col":
+        value_col = st.selectbox("Colonne de valeur (€)", base_cols, key="sg_valcol")
+    elif mode == "const":
+        const = st.number_input("Valeur exposée par point (€)", min_value=0.0, value=0.0, step=100000.0, key="sg_const")
+    else:
+        area_col = _area_select(st, base_cols, "sg_area")
+        if mode == "area":
+            unit_value = st.number_input("Valeur de remplacement (€/m²)", min_value=0.0, value=0.0, step=50.0, key="sg_unit")
+    if st.button("Calculer les dommages du vent", type="primary", key="sg_calc", disabled=not sel):
+        try:
+            curve = dmg.emanuel_curve(v_t, v_h)
+            base, country_col, area_col = _resolve_value_cols(base, mode, country_col, area_col, "sg_area", latlon=(lat_c, lon_c))
+            classes = dmg.asset_class_series(base, type_col, default_cls)
+            values = dmg.exposed_value(base, mode, value_col, area_col, unit_value, const, country_col, classes, jrc, "total")
+            curves = {c: curve for c in classes.dropna().unique()}
+            out = base.copy()
+            for k in sel:
+                o, _sm = dmg.estimate_damages(base, {0: metrics[k][0]}, curves, classes, values, "Emanuel (2011)", None, k)
+                o = o.rename(columns={dmg.column_ratio(0, k): f"dommage_evenement_{k}_ratio", dmg.column_eur(0, k): f"dommage_evenement_{k}_eur"})
+                for cc in o.columns:
+                    if cc not in out.columns:
+                        out[cc] = o[cc]
+            rp_tab = None
+            if "rafale" in sel:
+                import os as _os
+                cache = gcc.from_secrets(_secrets(), dict(_os.environ))
+                pc = wind.cells_of_points(base[lat_c], base[lon_c])
+                rps = list(wind.RPS)
+                lev = {c: (eg.levels(rec, rps) if (rec := cache.lookup(c)) is not None else None) for c in {c for c in pc if c}}
+                vals = values.to_numpy(float)
+                rows = []
+                for r in rps:
+                    g = np.array([lev[c][r] if (c and lev.get(c)) else np.nan for c in pc], float)
+                    loss = np.nansum(np.where(np.isfinite(g), curve.at(np.nan_to_num(g)) * np.nan_to_num(vals), 0.0))
+                    rows.append({"période de retour (ans)": r, "perte du portefeuille (€)": float(loss), "points couverts": int(np.isfinite(g).sum())})
+                rp_tab = pd.DataFrame(rows)
+            st.session_state["sg_dmg_res"] = (len(base), out, bool((values.fillna(0) <= 0).all()), list(sel), rp_tab)
+        except dmg.DamageError as e:
+            st.error(str(e))
+    got = st.session_state.get("sg_dmg_res")
+    if not got or got[0] != len(base):
+        return
+    _, out, nul, done_sel, rp_tab = got
+    if nul:
+        st.warning("Valeur exposée nulle pour tous les points : renseignez une valeur, une surface ou une colonne de valeurs.")
+    for k in done_sel:
+        eur = pd.to_numeric(out[f"dommage_evenement_{k}_eur"], errors="coerce")
+        st.markdown(f"**{metrics.get(k, (None, k))[1]}**")
+        kk = st.columns(3)
+        _kpi(kk[0], "Perte de l'événement", _eur(float(eur.sum(skipna=True))))
+        _kpi(kk[1], "Points avec une perte", f"{int((eur.fillna(0) > 0).sum())} / {int(pd.to_numeric(out[metrics[k][0]], errors='coerce').notna().sum())}" if k in metrics else "—")
+        _kpi(kk[2], "Perte maximale (un point)", _eur(float(eur.max(skipna=True))) if eur.notna().any() else "—")
+    if "rafale" in done_sel and "scenario_rafale_indice" in out.columns:
+        w_ = pd.to_numeric(out.get("dommage_valeur_exposee_eur"), errors="coerce").fillna(0.0) if "dommage_valeur_exposee_eur" in out.columns else pd.Series(0.0, index=out.index)
+        ix_ = pd.to_numeric(out["scenario_rafale_indice"], errors="coerce")
+        okk = ix_.notna()
+        if okk.any():
+            sev = float((ix_[okk] * w_[okk]).sum() / w_[okk].sum()) if w_[okk].sum() > 0 else float(ix_[okk].mean())
+            st.caption(f"Indice de sévérité (Klawa et Ulbrich, (v / v98 − 1)³, v98 = percentile 98 local de la rafale journalière) : {sev:.4f}"
+                       + (" pondéré par la valeur exposée" if w_[okk].sum() > 0 else " moyenne simple des points (pas de valeur exposée)")
+                       + f" ; {int(okk.sum())} points. Sans dimension, comparable d'un lieu à l'autre ; ne se convertit pas en euros sans calage sur des pertes observées.")
+        elif "scenario_rafale_p98_ms" in out.columns:
+            st.caption("Indice de sévérité indisponible : percentile 98 absent du cache pour ces mailles (calculées avant cette fonction) : elles doivent être recalculées.")
+    if rp_tab is not None and "rafale" in done_sel:
+        st.markdown("**Perte du portefeuille aux périodes de retour de rafale**")
+        ev = float(pd.to_numeric(out["dommage_evenement_rafale_eur"], errors="coerce").sum(skipna=True))
+        lo_, hi_ = float(rp_tab["perte du portefeuille (€)"].min()), float(rp_tab["perte du portefeuille (€)"].max())
+        if hi_ <= 0:
+            st.caption("Pertes nulles aux périodes de retour 2 à 200 ans avec ces paramètres (rafales sous le seuil de dommage) ou GEV absentes du cache pour ces points.")
+        else:
+            if ev <= lo_:
+                pos = "inférieure à celle d'une période de retour de 2 ans"
+            elif ev >= hi_:
+                pos = "supérieure à celle d'une période de retour de 200 ans"
+            else:
+                pos = f"comparable à celle d'une période de retour d'environ {np.exp(np.interp(ev, rp_tab['perte du portefeuille (€)'], np.log(rp_tab['période de retour (ans)']))):.0f} ans"
+            st.caption(f"Perte de l'événement : {_eur(ev)}, {pos} (même période de retour supposée en tous les points ; comparaison indicative).")
+        _stretch(st.dataframe, rp_tab.assign(**{"perte du portefeuille (€)": rp_tab["perte du portefeuille (€)"].round(0)}), hide_index=True)
+    _cross_table(out, [c for c in out.columns if c.startswith(("scenario_rafale", "scenario_vent", "dommage_"))], out[[c for c in out.columns if c.endswith("_eur") and c.startswith("dommage_evenement")]].fillna(0).sum(axis=1) > 0,
+                 "sg_dmg_tbl", "Seulement les points avec une perte")
+    st.download_button("Télécharger le résultat avec les dommages (CSV)", _csv_bytes(out), "catmap_scenario_vent_dommages.csv", "text/csv", key="sg_dmg_dl")
+
+
 def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     """Rafale ERA5 (Copernicus CDS, 0,25°) aux points : rafale max de la période et période de retour sur l'historique 1940 - année de l'événement, par maille."""
     st.markdown("**Rafale ERA5 (Copernicus) aux points**")
@@ -6126,6 +6316,9 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
         except Exception as e:                                      # noqa: BLE001
             st.error(f"Rafale : {type(e).__name__} : {str(e)[:300]}")
     _gust_job_view()
+    js_ = gjob.state()
+    if js_["out"] is not None and not js_["running"]:
+        _scenario_gust_damage(js_["out"], lat_c, lon_c)
 
 
 @st.fragment(run_every=5)
@@ -6286,10 +6479,8 @@ def _scenario_damage_block(name: str, res_: pd.DataFrame, hz: tuple) -> None:
     cls_main = list(dmg.CLASSES) if is_jrc else ["industrial", "commercial", "residential"]
     default_cls = c1.selectbox("Type d'actif par défaut", cls_main, key="sd_cls", index=cls_main.index("commercial"), format_func=lambda k: dmg.CLASS_LABELS[k])
     type_col = c2.selectbox("Colonne du type d'actif (facultatif)", ["(aucune)"] + base_cols, key="sd_typecol", index=_guess_col(base_cols, ("type", "categ", "activ", "naf")))
-    country_col = c3.selectbox("Colonne pays (ISO ou nom anglais)", ["(aucune)"] + base_cols, key="sd_ctrycol",
-                               index=_guess_col(base_cols, ("pays_iso2", "pays_iso", "iso2", "iso3", "country", "pays")))
+    country_col = _country_select(c3, base_cols, "sd_ctrycol")
     type_col = None if type_col == "(aucune)" else type_col
-    country_col = None if country_col == "(aucune)" else country_col
     jrc_val_ok = bool(jrc and jrc["maxdmg"] and country_col)
     modes = (["jrc_area"] if jrc_val_ok else []) + ["area", "col", "const"]
     mode = st.radio("Valeur exposée", modes, key="sd_mode", format_func=lambda m: _DMG_VALUE_MODES[m])
@@ -6301,8 +6492,7 @@ def _scenario_damage_block(name: str, res_: pd.DataFrame, hz: tuple) -> None:
     elif mode == "const":
         const = v1.number_input("Valeur exposée par point (€)", min_value=0.0, value=0.0, step=100000.0, key="sd_const")
     else:
-        area_idx = _guess_col(base_cols, ("surface", "area", "m2", "m²"), default_none=False) - 1
-        area_col = v1.selectbox("Colonne de surface (m²)", base_cols, key="sd_areacol", index=max(0, area_idx))
+        area_col = _area_select(v1, base_cols, "sd_areacol")
         if mode == "area":
             unit_value = v2.number_input("Valeur de remplacement (€/m²)", min_value=0.0, value=0.0, step=50.0, key="sd_unit")
         else:
@@ -6323,6 +6513,11 @@ def _scenario_damage_block(name: str, res_: pd.DataFrame, hz: tuple) -> None:
                             min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="sd_hz_floor")
     ready = (jrc is not None and bool(jrc["curves"])) if is_jrc else hzd is not None
     if st.button("Calculer les dommages de l'événement", type="primary", key="sd_calc", disabled=not ready):
+        try:
+            base, country_col, area_col = _resolve_value_cols(base, mode, country_col, area_col, "sd_areacol", need_country=(mode == "jrc_area" or (is_jrc and bool(country_col))))
+        except dmg.DamageError as e:
+            st.error(str(e))
+            return
         classes = dmg.asset_class_series(base, type_col, default_cls)
         curves, problems, conts_pt = {}, [], None
         if is_jrc:
@@ -6424,22 +6619,350 @@ def _scenario_flood_portfolio(d0, d1, haz, dur: int) -> None:
     _scenario_damage_block(name, res_, hz)
 
 
+_GL_HELP_A = ("**Approche A – classe d'aléa.** L'intensité à la période de retour T (colonnes des autres onglets) est classée avec des seuils d'intensité fixes par aléa, "
+              "identiques pour tous les points (classement par seuils de **ThinkHazard!**, GFDRR). Réinterprétation CatMap : ThinkHazard! compte le nombre de périodes de retour qui "
+              "dépassent un seuil ; ici, chaque période de retour reçoit son propre niveau.\n\n"
+              "**Limites** : seuils de convention, pas des seuils de dommage ; deux aléas de même niveau ne causent pas les mêmes pertes. Grêle : les données donnent la "
+              "**fréquence annuelle** de chute de grêle ≥ 5 cm (pas une taille), les seuils sont donc des fréquences.\n\n" + refs_md("thinkhazard"))
+_GL_HELP_B = ("**Approche B – classe de dommage.** L'intensité est convertie en **taux de dommage** par une courbe de vulnérabilité, puis classée avec les "
+              "**mêmes seuils de taux pour tous les aléas** (ils rendent donc les aléas comparables). La perte annuelle moyenne est l'intégrale du taux sur la probabilité "
+              "annuelle 1/T (méthode de CLIMADA : valeur exposée × fonction d'impact × fréquence).\n\n"
+              "**Hypothèses** : (1) une courbe valable pour tout le portefeuille (continent, type d'actif) ; (2) le même T pour tous les points d'un même aléa ; (3) aléas "
+              "indépendants : pas de double comptage mais les événements composés (tempête + crue) ne sont pas modélisés ; (4) courbes **non calibrées** sur vos sinistres : "
+              "le niveau est indicatif. RGA et ruissellement : pas de fonction de dommage, approche B non appliquée.\n\n" + refs_md("climada", "emanuel", "jrc_damage", "schmid_hail"))
+_GL_AUTO = ("debordement", "submersion", "vent", "seisme", "grele")
+
+
+def _gl_wind_from_cache(df: pd.DataFrame, lat_c: str, lon_c: str, msgs: list) -> pd.DataFrame:
+    """Rafales par période de retour lues dans le cache des GEV (aucun appel Copernicus) ; les mailles absentes du cache restent vides."""
+    import os as _os
+    cache = gcc.from_secrets(_secrets(), dict(_os.environ))
+    pc = wind.cells_of_points(df[lat_c], df[lon_c])
+    cells = list(dict.fromkeys(c for c in pc if c is not None))
+    lev = {c: eg.levels(rec, wind.RPS) for c in cells if (rec := cache.lookup(c)) is not None}
+    out = pd.DataFrame(index=df.index)
+    for r in wind.RPS:
+        out[wind.column_name("vent", r)] = [lev.get(c, {}).get(r) if c else None for c in pc]
+    miss = len(cells) - len(lev)
+    msgs.append(f"Vent : {len(lev)} maille(s) lue(s) dans le cache" + (f", {miss} absente(s) (à calculer dans Vent & tempête ou par le précalcul de zone)." if miss else "."))
+    return out
+
+
+def _gl_auto(base: pd.DataFrame, lat_c: str, lon_c: str, which: list) -> tuple[pd.DataFrame, list]:
+    """Calcule les aléas demandés avec les réglages par défaut des onglets correspondants. Une erreur n'arrête pas les autres aléas."""
+    work = base.copy()
+    new_cols: list = []
+    msgs: list = []
+    for k in which:
+        label = gr_.HAZARDS[k].label
+        res_, summ_ = None, {}
+        try:
+            with st.spinner(f"{label} : lecture des sources…"):
+                if k == "debordement":
+                    rps = [r for r in (10, 50, 100, 200, 500) if r in fhz.RPS]
+                    res_, summ_ = fhz.estimate_depths(work, lat_c, lon_c, rps, ["raw"], _fh_catalog())
+                elif k == "submersion":
+                    ee_p, ee_a = _ee_credentials()
+                    if not ee_p:
+                        msgs.append(f"{label} : identifiants Earth Engine absents des secrets (EE_PROJECT, EE_SERVICE_ACCOUNT), aléa non calculé.")
+                        continue
+                    res_, summ_ = coast.estimate_depths_ee(work, lat_c, lon_c, [10, 50, 100, 250, 500], "historical", "nosub", "hist", projection="50",
+                                                           ee_project=ee_p, ee_account=ee_a)
+                elif k == "vent":
+                    res_ = _gl_wind_from_cache(work, lat_c, lon_c, msgs)
+                elif k == "seisme":
+                    res_, summ_ = sm.estimate_pga(work, lat_c, lon_c, "gem", sm.GEM_RPS)
+                elif k == "grele":
+                    res_, summ_ = hl.estimate(work, lat_c, lon_c, "annual", hl.RPS)
+        except Exception as e:                                     # noqa: BLE001 - un aléa en échec ne doit pas arrêter les autres
+            msgs.append(f"{label} : échec ({type(e).__name__} : {str(e)[:200]}).")
+            continue
+        got = gr_.adopt_columns(work, res_) if res_ is not None else []
+        new_cols += got
+        extra = ""
+        if summ_.get("en_attente"):
+            extra = f" ; {summ_['en_attente']} élément(s) en attente : relancez « Analyser les risques » (ce qui est déjà lu est conservé)"
+        msgs.append(f"{label} : {len(got)} colonne(s) ajoutée(s){extra}.")
+    return work[[c for c in new_cols if c in work.columns]], msgs
+
+
+def _gl_curves_ui(keys: list, det: dict):
+    """Calibrage de l'approche B : une courbe par aléa. Renvoie {clé: courbe}."""
+    curves = {}
+    hz = gr_.HAZARDS
+    try:
+        jrc = dmg.load_jrc_local()
+    except dmg.DamageError:
+        jrc = None
+    for k in keys:
+        h = hz[k]
+        st.markdown(f"**{h.label}**")
+        if h.curve_kind == "flood":
+            if jrc and jrc.get("curves"):
+                conts = sorted(set(dmg.CONTINENTS.values()))
+                c1, c2 = st.columns(2)
+                cont = c1.selectbox("Continent de la courbe JRC", conts, index=conts.index("Europe"), key=f"gl_cont_{k}")
+                cls = c2.selectbox("Type d'actif", list(dmg.CLASSES), index=list(dmg.CLASSES).index("commercial"), key=f"gl_cls_{k}", format_func=lambda x: dmg.CLASS_LABELS[x])
+                try:
+                    curves[k] = dmg.jrc_curve_for(jrc, cont, cls)
+                    st.caption(f"Courbe JRC (Huizinga et al., 2017) : {cont}, {dmg.CLASS_LABELS[cls].lower()}.")
+                except dmg.DamageError as e:
+                    st.warning(str(e))
+            else:
+                st.caption("Aucun fichier JRC dans data/flood/ : approche B non appliquée à cet aléa.")
+        elif h.curve_kind == "gust":
+            c1, c2 = st.columns(2)
+            v0 = _num_help(c1, "Rafale de seuil (m/s)", "Emanuel (2011) : dommage nul sous ce seuil. Valeur par défaut 25,7 m/s (calibration « États-Unis » de CLIMADA, "
+                           "définie sur le vent soutenu : appliquée à la rafale, c'est une approximation).", min_value=1.0, max_value=80.0, value=25.7, step=0.1, key=f"gl_v0_{k}")
+            vh = _num_help(c2, "Rafale de mi-dommage (m/s)", "Vitesse donnant la moitié de la perte maximale dans la forme x³/(1+x³). Défaut 74,7 m/s (CLIMADA, États-Unis).",
+                           min_value=2.0, max_value=200.0, value=74.7, step=0.1, key=f"gl_vh_{k}")
+            try:
+                curves[k] = dmg.emanuel_curve(v0, vh)
+            except dmg.DamageError as e:
+                st.warning(str(e))
+        elif h.curve_kind == "pga":
+            c1, c2 = st.columns(2)
+            th = _num_help(c1, "PGA de mi-dommage θ (g)", "Courbe lognormale Φ(ln(PGA/θ)/β). Valeurs illustratives, à calibrer sur vos sinistres ou sur une courbe publiée.",
+                           min_value=0.05, max_value=3.0, value=0.6, step=0.05, key=f"gl_th_{k}")
+            be = _num_help(c2, "Dispersion β", "Dispersion de la lognormale (valeur illustrative).", min_value=0.1, max_value=2.0, value=0.6, step=0.05, key=f"gl_be_{k}")
+            curves[k] = sm.vulnerability_curve(th, be)
+        elif h.curve_kind == "hail":
+            asset = st.selectbox("Type d'actif (Schmid et al., 2024)", list(hl.SCHMID_PARAMS), key=f"gl_ha_{k}", format_func=lambda a: hl.SCHMID_PARAMS[a]["label"])
+            curves[k] = hl.event_curve(hl.schmid_mdr(hl.HAIL_SIZE_MM, asset))
+            st.caption(f"Taux par événement ≥ 5 cm : {hl.schmid_mdr(hl.HAIL_SIZE_MM, asset):.3%} de la valeur (Schmid et al., 2024) ; taux annuel = fréquence × taux par événement, plafonné à 100 %.")
+        else:
+            st.caption("Pas de fonction de dommage pour cet aléa : approche B non appliquée.")
+    return curves
+
+
+def _gl_sources(base, lat_c, lon_c):
+    """Joint à la table les colonnes d'aléa produites par les autres onglets (fichiers ou résultats de la session)."""
+    with st.expander("Joindre des résultats d'autres onglets (facultatif)"):
+        ups = st.file_uploader("CSV de résultats : colonnes d'aléa jointes sur lat / long", type=["csv", "txt", "xlsx"], accept_multiple_files=True, key="gl_extra")
+        for u in ups or []:
+            try:
+                ex, la, lo = cr.read_points_csv(u.getvalue(), u.name)
+                base, new = gr_.merge_columns(base, ex, lat_c, lon_c, la, lo)
+                st.caption(f"{u.name} : {len(new)} colonne(s) d'aléa ajoutée(s)." if new else f"{u.name} : aucune colonne d'aléa nouvelle.")
+            except (InputError, KeyError, ValueError) as e:
+                st.error(f"{u.name} : {e}")
+        if st.button("Reprendre les résultats calculés dans cette session", key="gl_sess"):
+            pool = []
+            for key, pick in (("wd_result", lambda v: v.get("df")), ("sm_result", lambda v: v.get("df")), ("gr_result", lambda v: v.get("df") if isinstance(v, dict) else None),
+                              ("rs_result", lambda v: v[2] if isinstance(v, tuple) and len(v) > 2 else None)):
+                v = st.session_state.get(key)
+                try:
+                    d = pick(v) if v is not None else None
+                except (AttributeError, TypeError, IndexError):
+                    d = None
+                if isinstance(d, pd.DataFrame):
+                    pool.append(d)
+            st.session_state["gl_pool"] = pool
+            st.caption(f"{len(pool)} résultat(s) de la session trouvé(s).")
+    for d in st.session_state.get("gl_pool", []):
+        la, lo = _latlon_cols(d)
+        if la and lo:
+            base, _ = gr_.merge_columns(base, d, lat_c, lon_c, la, lo)
+    return base
+
+
+def _gl_radar(keys: list, vals: dict, title: str, n: int) -> None:
+    import plotly.graph_objects as go
+    labels = [gr_.HAZARDS[k].label for k in keys]
+    r = [0.0 if not np.isfinite(vals[k]) else vals[k] for k in keys]
+    ticks = list(range(n))
+    fig = go.Figure(go.Scatterpolar(r=r + r[:1], theta=labels + labels[:1], fill="toself", name=title,
+                                    hovertemplate="%{theta} : niveau %{r:.2f}<extra></extra>"))
+    fig.update_layout(polar=dict(radialaxis=dict(range=[0, n - 1], tickvals=ticks, ticktext=[gr_.LEVEL_LABELS[i] if n == 4 else str(i) for i in ticks])),
+                      showlegend=False, title=title, margin=dict(t=60, b=30))
+    _stretch(st.plotly_chart, fig)
+    miss = [gr_.HAZARDS[k].label for k in keys if not np.isfinite(vals[k])]
+    if miss:
+        st.caption("Sans valeur à cette période de retour (tracés à 0) : " + ", ".join(miss) + ".")
+
+
+def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label: str, n: int) -> None:
+    import folium
+    d = out.assign(_v=pd.to_numeric(out[col], errors="coerce"))
+    d = d.dropna(subset=[lat_c, lon_c])
+    center = (float(d[lat_c].mean()), float(d[lon_c].mean())) if len(d) else (46.6, 2.5)
+    m = _ev_base_map(center, 6)
+    shown = d.head(3000)
+    for _, r in shown.iterrows():
+        v = r["_v"]
+        ok = np.isfinite(v)
+        nm = "" if name_col is None else str(r[name_col])
+        tip = f"{nm} : " + (f"{label} {v:.2f} ({gr_.level_label(v, n)})" if ok else "sans donnée")
+        folium.CircleMarker([float(r[lat_c]), float(r[lon_c])], radius=7, color="#222", weight=1, fill=True, fill_color=gr_.level_color(v if ok else None, n),
+                            fill_opacity=0.9, tooltip=html_escape(tip)).add_to(m)
+    if len(shown) > 1:
+        m.fit_bounds([[shown[lat_c].min(), shown[lon_c].min()], [shown[lat_c].max(), shown[lon_c].max()]])
+    _ev_show_map(m, "gl_map")
+    ks = [0, n - 1] if n != 4 else range(4)
+    leg = "".join(f'<span style="display:inline-block;width:.8rem;height:.8rem;background:{gr_.level_color(k, n)};border:1px solid #222;margin:0 .3rem 0 .8rem"></span>'
+                  f'{gr_.LEVEL_LABELS[k] if n == 4 else ("niveau 0 (faible)" if k == 0 else f"niveau {n - 1} (élevé)")}' for k in ks)
+    st.markdown(f"<div style='font-size:.8rem'>Niveau :{leg}</div>", unsafe_allow_html=True)
+    if len(d) > 3000:
+        st.caption(f"Carte limitée aux 3000 premiers points sur {len(d)} ; le CSV contient tous les points.")
+
+
+def _global_section():
+    st.markdown("**Analyse globale** : niveau de risque de chaque bâtiment, par aléa et par période de retour, avec un niveau moyen.")
+    _help_line("Méthode de l'analyse globale",
+               "Le bouton **Analyser les risques** calcule d'abord les aléas manquants avec les réglages par défaut des onglets correspondants (débordement JRC, submersion Aqueduct, "
+               "vent par le cache des GEV, séisme GEM, grêle), puis l'analyse. RGA et ruissellement restent à calculer dans leur onglet (ou à joindre par CSV).\n\n"
+               "Les mêmes règles s'appliquent à tous les points, quelle que soit leur localisation. Deux niveaux sont calculés (4 classes par défaut, échelle de ThinkHazard! : très faible, "
+               "faible, moyen, élevé) : **A** (seuils d'intensité par aléa) et **B** (taux de dommage, mêmes seuils pour tous les aléas). Le niveau d'une période de retour absente du "
+               "fichier est interpolé en ln(T) entre les deux périodes voisines ; **aucune extrapolation** au-delà (case vide).\n\n"
+               "Niveau « moyen » : moyenne arithmétique des niveaux des aléas disponibles ; niveau « max » : le plus élevé (la moyenne dilue un aléa extrême).\n\n"
+               + refs_md("thinkhazard", "climada"), wide=True, label_style="font-size:.875rem")
+    df, lat_c, lon_c, name = _points_input("gl_")
+    if df is None:
+        return
+    base = _gl_sources(df.reset_index(drop=True), lat_c, lon_c)
+    aug = st.session_state.get("gl_aug")
+    if aug and aug["name"] == name and aug["n"] == len(base):
+        base = base.assign(**{c: aug["df"][c].to_numpy() for c in aug["df"].columns if c not in base.columns})
+    det = gr_.detect(base)
+
+    st.markdown("**1. Aléas**")
+    auto_sel = st.multiselect("Aléas à calculer automatiquement s'ils manquent", list(_GL_AUTO), default=list(_GL_AUTO), key="gl_auto_sel",
+                              format_func=lambda k: gr_.HAZARDS[k].label)
+    todo = [k for k in auto_sel if k not in det]
+    b1, b2 = st.columns([1, 3])
+    go_all = b1.button("Analyser les risques", type="primary", key="gl_all")
+    b2.caption("Aléas à calculer : " + (", ".join(gr_.HAZARDS[k].label for k in todo) if todo else "aucun (tous déjà présents ou non sélectionnés)") + ".")
+    if go_all:
+        if todo:
+            new, msgs = _gl_auto(base, lat_c, lon_c, todo)
+            prev = aug["df"] if aug and aug["name"] == name and aug["n"] == len(base) else pd.DataFrame(index=base.index)
+            for c in new.columns:
+                prev[c] = new[c].to_numpy()
+            st.session_state["gl_aug"] = {"name": name, "n": len(base), "df": prev}
+            st.session_state["gl_msgs"] = msgs
+        st.session_state["gl_autorun"] = True
+        st.rerun()
+    for m_ in st.session_state.get("gl_msgs", []):
+        st.caption(m_)
+    if not det:
+        st.caption("Aucune colonne d'aléa reconnue pour l'instant (ex. `vent_RP100_gust`, `seisme_RP475_pga`, `debordement_RP100_raw`, `grele_RP50_freq`, `rga_score_RP100`).")
+        return
+    rows = [{"Aléa": gr_.HAZARDS[k].label, "Périodes de retour": ("indépendant de T" if v["fixed"] else ", ".join(str(t) for t in v["rps"])),
+             "Colonnes": v["fixed"] or ", ".join(v["rps"].values())} for k, v in det.items()]
+    _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+    absent = [h.label for k, h in gr_.HAZARDS.items() if k not in det]
+    if absent:
+        st.caption("Aléas sans colonne dans ce fichier (non pris en compte) : " + ", ".join(absent) + ".")
+    keys = list(det)
+
+    st.markdown("**2. Calibrage**")
+    _help_line("Seuils et courbes", _GL_HELP_A + "\n\n" + _GL_HELP_B, wide=True, label_style="font-size:.875rem")
+    custom = _checkbox_with_help("Personnaliser les seuils et le nombre de classes",
+                                 "Décochée : les seuils par défaut de chaque aléa sont utilisés (4 classes), affichés ci-dessous. Cochée : vous choisissez le nombre de classes "
+                                 "(2 à 6 ; les niveaux vont de 0 à nombre de classes − 1) et modifiez chaque seuil ; les valeurs de départ sont celles du jeu choisi ; avec un nombre de "
+                                 "classes différent de 4, elles sont réparties linéairement entre le premier et le dernier seuil (hypothèse CatMap non sourcée).", key="gl_custom", value=False)
+    n_cls = int(st.number_input("Nombre de classes", min_value=2, max_value=6, value=4, step=1, key="gl_ncls")) if custom else 4
+    avail = ["Défaut CatMap", "ThinkHazard!"] + (["Beaufort"] if any(k in det for k in ("vent", "tempete")) else [])
+    preset = st.radio("Jeu de seuils de départ (approche A)", avail, horizontal=True, key="gl_preset")
+    pk = None if preset == "Défaut CatMap" else preset
+    edges = {}
+    refs_all = sorted({r for k in keys for r in gr_.HAZARDS[k].refs})
+    if not custom:
+        tbl = []
+        for k in keys:
+            h = gr_.HAZARDS[k]
+            edges[k] = gr_.default_edges(h, pk, 4)
+            tbl.append({"Aléa": h.label, "Unité": h.unit, "Seuils (niveaux 1, 2, 3)": " / ".join(f"{x:g}" for x in edges[k]), "Source et remarque": h.note})
+        _stretch(st.dataframe, pd.DataFrame(tbl), hide_index=True)
+        if refs_all:
+            _help_line("Références des seuils", refs_md(*refs_all, title="Références des seuils"), wide=True, label_style="font-size:.8rem")
+    else:
+        for k in keys:
+            h = gr_.HAZARDS[k]
+            dflt = gr_.default_edges(h, pk, n_cls)
+            _help_line(f"{html.escape(h.label)} ({html.escape(h.unit)})", h.note + ("\n\n" + refs_md(*h.refs, title="Références") if h.refs else ""), wide=True,
+                       label_style="font-size:.875rem")
+            cols = st.columns(n_cls - 1)
+            edges[k] = tuple(cols[i].number_input(f"Niveau {i + 1} ≥", value=float(dflt[i]), step=0.05, format="%g", key=f"gl_e{i}_{k}_{pk}_{n_cls}") for i in range(n_cls - 1))
+    with st.expander("Courbes de dommage (approche B)", expanded=False):
+        curves = _gl_curves_ui(keys, det)
+    dre = gr_.default_ratio_edges(n_cls)
+    rcols = st.columns(n_cls - 1)
+    re_ = tuple(_num_help(c, f"Taux de dommage du niveau {i + 1} ≥", "Seuil commun à tous les aléas : taux de dommage (part de la valeur) à partir duquel le niveau est atteint. "
+                          "Valeurs par défaut : hypothèse CatMap non sourcée, à adapter à votre appétit au risque.", min_value=0.0, max_value=1.0,
+                          value=float(dre[i]), step=0.005, format="%g", key=f"gl_re{i}_{n_cls}") for i, c in enumerate(rcols))
+    grid = st.multiselect("Périodes de retour de la table de sortie (ans)", [2, 5, 10, 20, 25, 50, 75, 100, 200, 250, 475, 500, 1000, 2475], default=list(gr_.RP_GRID_DEFAULT), key="gl_grid")
+    autorun = bool(st.session_state.pop("gl_autorun", False))
+    if (st.button("Calculer l'analyse globale", type="primary", key="gl_run", disabled=not grid) or autorun) and grid:
+        cfg = gr_.Config(edges=edges, curves=curves, ratio_edges=tuple(sorted(re_)), rps=tuple(sorted(grid)), n_classes=n_cls)
+        out, summ = gr_.analyse(base, cfg)
+        st.session_state["gl_res"] = {"name": name, "base": base, "out": out, "summ": summ, "cfg": cfg, "lat": lat_c, "lon": lon_c}
+    got = st.session_state.get("gl_res")
+    if not got or got["name"] != name or len(got["base"]) != len(base):
+        return
+    out, summ, cfg = got["out"], got["summ"], got["cfg"]
+    n = cfg.n_classes
+    if summ["sans_courbe"]:
+        st.caption("Approche B indisponible (pas de courbe) pour : " + ", ".join(gr_.HAZARDS[k].label for k in summ["sans_courbe"]) + ".")
+    full = pd.concat([got["base"], out], axis=1)
+    st.markdown("**3. Résultats**")
+    summ_cols = [c for c in full.columns if c.startswith("analyse_moyen_") or c.startswith("analyse_max_")]
+    if summ_cols:
+        _stretch(st.dataframe, full[summ_cols].describe().T[["count", "mean", "max"]].round(2))
+    st.download_button("Télécharger le tableau d'analyse (CSV)", _csv_bytes(full), "catmap_analyse_globale.csv", "text/csv", key="gl_dl")
+
+    st.markdown("**Radar des niveaux par aléa**")
+    r1, r2, r3 = st.columns(3)
+    T = int(r1.number_input("Période de retour (ans)", min_value=2, max_value=10000, value=100, step=10, key="gl_rp"))
+    tag = r2.radio("Approche", ["A", "B"], horizontal=True, key="gl_tag", format_func=lambda t: "A – aléa" if t == "A" else "B – dommage")
+    name_col = _guess_col(list(got["base"].columns), ("name", "nom", "site", "entreprise"))
+    scope = r3.radio("Portée", ["Moyenne du portefeuille", "Un bâtiment"], key="gl_scope")
+    row = None
+    if scope == "Un bâtiment":
+        row = int(st.number_input("Ligne du bâtiment (à partir de 1)", min_value=1, max_value=len(got["base"]), value=1, key="gl_row")) - 1
+    cfg_t = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=(T,), n_classes=n)
+    out_t, _ = gr_.analyse(got["base"], cfg_t)
+    vals = gr_.radar_values(out_t, summ["aleas"], T, tag, row)
+    _gl_radar(summ["aleas"], vals, f"Niveau de risque, période de retour {T} ans (approche {tag})", n)
+    mean_c, max_c = f"analyse_moyen_RP{T}_niveau_{tag}", f"analyse_max_RP{T}_niveau_{tag}"
+    if mean_c in out_t.columns:
+        m_ = out_t[mean_c]
+        k1, k2 = st.columns(2)
+        _kpi(k1, "Niveau moyen (portefeuille)" if row is None else "Niveau moyen (bâtiment)", f"{float(m_.mean() if row is None else m_.iloc[row]):.2f} / {n - 1}")
+        _kpi(k2, "Niveau max (portefeuille)" if row is None else "Niveau max (bâtiment)", f"{float(out_t[max_c].mean() if row is None else out_t[max_c].iloc[row]):.2f} / {n - 1}")
+
+    st.markdown("**Carte**")
+    m1, m2 = st.columns(2)
+    elems = {"moyen": "Niveau moyen", "max": "Niveau maximum", **{k: gr_.HAZARDS[k].label for k in summ["aleas"]}}
+    el = m1.selectbox("Élément à cartographier", list(elems), format_func=lambda k: elems[k], key="gl_mel")
+    tag_m = m2.radio("Approche (carte)", ["A", "B"], horizontal=True, key="gl_mtag", format_func=lambda t: "A – aléa" if t == "A" else "B – dommage")
+    col = f"analyse_{el}_RP{T}_niveau_{tag_m}"
+    st.caption(f"Période de retour de la carte : {T} ans (celle du radar).")
+    if col not in out_t.columns:
+        st.caption("Pas de valeur pour cet élément à cette période de retour ou avec cette approche.")
+        return
+    mapdf = pd.concat([got["base"], out_t], axis=1)
+    _gl_map(mapdf, lat_c, lon_c, name_col if name_col in mapdf.columns else None, col, elems[el], n)
+
+
 def page_risques_climatiques():
     st.title("Risques climatiques")
-    tabs = st.tabs(["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
+    tabs = st.tabs(["Analyse globale", "Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
     with tabs[0]:
-        _safe_tab(_exposition_section, "Débordement et submersion")
+        _safe_tab(_global_section, "Analyse globale")
     with tabs[1]:
-        _safe_tab(_ruissellement_section, "Ruissellement")
+        _safe_tab(_exposition_section, "Débordement et submersion")
     with tabs[2]:
-        _safe_tab(_wind_section, "Vent & tempête")
+        _safe_tab(_ruissellement_section, "Ruissellement")
     with tabs[3]:
-        _safe_tab(_seisme_section, "Séisme")
+        _safe_tab(_wind_section, "Vent & tempête")
     with tabs[4]:
-        _safe_tab(_grele_section, "Grêle")
+        _safe_tab(_seisme_section, "Séisme")
     with tabs[5]:
-        _safe_tab(_secheresse_section, "Sécheresse")
+        _safe_tab(_grele_section, "Grêle")
     with tabs[6]:
+        _safe_tab(_secheresse_section, "Sécheresse")
+    with tabs[7]:
         _safe_tab(_georisques_section, "Géorisques")
 
 
