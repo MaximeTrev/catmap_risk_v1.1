@@ -25,7 +25,7 @@ from . import scendrought as sdr
 from . import wind
 
 Y0 = 1940
-COLS = ("scenario_rafale_cellule", "scenario_rafale_max_ms", "scenario_rafale_T", "scenario_rafale_statut", "scenario_rafale_source")
+COLS = ("scenario_rafale_cellule", "scenario_rafale_max_ms", "scenario_rafale_T", "scenario_rafale_statut", "scenario_rafale_source", "scenario_rafale_p98_ms", "scenario_rafale_indice")
 
 
 def event_gust(daily: pd.Series, start: date, end: date) -> Optional[float]:
@@ -55,7 +55,20 @@ def fit_cell(daily: pd.Series) -> Optional[tuple]:
     loc, al, k = (float(v[0]) for v in sdr.rf.gev_fit(ann.to_numpy(float)[None, :]))
     if not (al > 1e-12):
         return None
-    return loc, al, k, int(len(ann)), int(ann.index.min()), int(ann.index.max())
+    p98 = float(np.nanpercentile(daily.to_numpy(float), 98))        # percentile 98 de la rafale journalière maximale (tous les jours), pour l'indice de sévérité
+    return loc, al, k, int(len(ann)), int(ann.index.min()), int(ann.index.max()), p98
+
+
+def severity(x, p98) -> Optional[float]:
+    """Indice de sévérité de type Klawa et Ulbrich (2003) : ``(v / v98 − 1)³`` si la rafale ``v`` dépasse le percentile 98 local ``v98`` de la rafale journalière maximale, sinon 0.
+    Sans dimension, comparable d'une maille à l'autre ; fonction croissante de la rafale, donc même période de retour que la rafale."""
+    try:
+        x, p = float(x), float(p98)
+    except (TypeError, ValueError):
+        return None
+    if not (np.isfinite(x) and np.isfinite(p) and p > 0):
+        return None
+    return float(max(x / p - 1.0, 0.0) ** 3)
 
 
 def levels(rec, rps) -> dict:
@@ -102,7 +115,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, start: date, end: dat
             if rec is not None:
                 ev = fetch_event(client, c, start, end)
                 x = event_gust(ev, start, end)
-                res[c] = (x, None if x is None else sdr.rp_from_params(rec[0], rec[1], rec[2], x), "cache")
+                res[c] = (x, None if x is None else sdr.rp_from_params(rec[0], rec[1], rec[2], x), "cache", rec[6] if len(rec) > 6 else float("nan"))
                 n_hit += 1
             else:
                 got = wind.ensure_cells([c], Y0, ylast, client, budget_s=max(1.0, budget_s - (time.time() - t0)))
@@ -120,7 +133,7 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, start: date, end: dat
                         daily = pd.concat([daily, fetch_event(client, c, start, end)]).sort_index()
                         daily = daily[~daily.index.duplicated(keep="last")]
                     x = event_gust(daily, start, end)
-                    res[c] = (x, None if (x is None or par is None) else sdr.rp_from_params(par[0], par[1], par[2], x), "calculé")
+                    res[c] = (x, None if (x is None or par is None) else sdr.rp_from_params(par[0], par[1], par[2], x), "calculé", par[6] if par is not None else float("nan"))
                     n_new += 1
         except Exception as e:                                       # noqa: BLE001
             msg = str(e)
@@ -138,24 +151,26 @@ def estimate(df: pd.DataFrame, lat_col: str, lon_col: str, start: date, end: dat
             on_progress(i + 1, len(cells))
     cache.flush()
     out = df.copy().reset_index(drop=True)
-    cell_txt, gust, rp, stat, src = [], [], [], [], []
+    cell_txt, gust, rp, stat, src, p98c, idx = [], [], [], [], [], [], []
     pset = set(pend)
     for c in pc:
         if c is None:
-            cell_txt.append(None), gust.append(np.nan), rp.append(np.nan), stat.append("coordonnées invalides"), src.append("")
+            cell_txt.append(None), gust.append(np.nan), rp.append(np.nan), stat.append("coordonnées invalides"), src.append(""), p98c.append(np.nan), idx.append(np.nan)
             continue
         cell_txt.append(f"{c[0]:+.2f};{c[1]:+.2f}")
         if c in res:
-            x, t, so = res[c]
+            x, t, so, p98 = res[c]
             gust.append(np.nan if x is None else round(x, 2)), rp.append(np.nan if t is None else round(t, 1))
             stat.append("ok" if x is not None else "période hors de la série ERA5")
             src.append(so)
+            sv = severity(x, p98) if x is not None else None
+            p98c.append(round(float(p98), 2) if (p98 is not None and np.isfinite(p98)) else np.nan), idx.append(np.nan if sv is None else round(sv, 4))
         elif c in errs:
-            gust.append(np.nan), rp.append(np.nan), stat.append("échec CDS : " + str(errs[c])[:120]), src.append("")
+            gust.append(np.nan), rp.append(np.nan), stat.append("échec CDS : " + str(errs[c])[:120]), src.append(""), p98c.append(np.nan), idx.append(np.nan)
         elif c in pset:
-            gust.append(np.nan), rp.append(np.nan), stat.append("en attente (file CDS) : relancez"), src.append("")
+            gust.append(np.nan), rp.append(np.nan), stat.append("en attente (file CDS) : relancez"), src.append(""), p98c.append(np.nan), idx.append(np.nan)
         else:
-            gust.append(np.nan), rp.append(np.nan), stat.append(f"maille au-delà de la limite de {max_cells} mailles"), src.append("")
-    out[COLS[0]], out[COLS[1]], out[COLS[2]], out[COLS[3]], out[COLS[4]] = cell_txt, gust, rp, stat, src
+            gust.append(np.nan), rp.append(np.nan), stat.append(f"maille au-delà de la limite de {max_cells} mailles"), src.append(""), p98c.append(np.nan), idx.append(np.nan)
+    out[COLS[0]], out[COLS[1]], out[COLS[2]], out[COLS[3]], out[COLS[4]], out[COLS[5]], out[COLS[6]] = cell_txt, gust, rp, stat, src, p98c, idx
     return out, {"mailles": len(cells), "terminees": len(res), "en_attente": len(pend), "echecs": len(errs), "ignorees": skipped, "file_pleine": queue_full,
                  "en_cache": n_hit, "calculees": n_new, "enregistrees": cache.saved, "cache_erreur": cache.last_error, "cache_durable": cache.persistent}
