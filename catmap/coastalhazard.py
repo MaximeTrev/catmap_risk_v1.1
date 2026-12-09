@@ -507,3 +507,105 @@ def diagnose_ee(ee_project: Optional[str], ee_account, scenario: str = "historic
     except TileError as e:
         rows.append({"étape": "lecture", "résultat": "ÉCHEC", "détail": str(e)})
     return rows
+
+
+# --------------------------------------------------------------------------- Aqueduct fluvial : écart futur − historique
+EE_RIVER_PROPS = ("floodtype", "climatescenario", "year", "returnperiod", "model")
+RIVER_MODELS = ("noresm1-m", "gfdl", "hadgem2", "ipsl")         # sous-chaînes des 4 modèles climatiques (le 5e « WATCH » est l'historique observé)
+
+
+def list_ee_river_images() -> list[dict]:
+    """Propriétés des images fluviales de la collection (une requête, mise en cache)."""
+    if "river" in _EE_IMAGES:
+        return _EE_IMAGES["river"]
+    ee = _ee()
+    try:
+        def props(im):
+            return ee.Feature(None, ee.Dictionary.fromLists(list(EE_RIVER_PROPS), [im.get(k) for k in EE_RIVER_PROPS]).set("img_id", im.id()))
+        coll = ee.ImageCollection(EE_ASSET).filter(ee.Filter.eq("floodtype", "inunriver"))
+        info = ee.FeatureCollection(coll.map(props)).getInfo()
+    except Exception as e:                                      # noqa: BLE001
+        raise TileError(f"lecture de la collection fluviale {EE_ASSET} impossible ({type(e).__name__}: {str(e)[:220]})") from e
+    rows = [dict(f.get("properties", {})) for f in info.get("features", [])]
+    _EE_IMAGES["river"] = rows
+    return rows
+
+
+def pick_river_image(rows: list[dict], scenario: str, year: str, rp: int, model: str) -> Optional[dict]:
+    """Image fluviale (scénario, horizon, période de retour) du modèle dont le nom contient ``model`` ; ``None`` si absente. Pour l'historique,
+    l'horizon n'est pas imposé (le plus ancien est retenu)."""
+    hits = []
+    for r in rows:
+        if "river" not in _norm(r.get("floodtype")) or _norm(r.get("climatescenario")) != _norm(scenario):
+            continue
+        if _norm(r.get("returnperiod")) != _norm(rp) or _norm(model) not in _norm(r.get("model")):
+            continue
+        if scenario != "historical" and _norm(r.get("year")) != _norm(year):
+            continue
+        hits.append(r)
+    hits.sort(key=lambda r: (float(_norm(r.get("year"))) if _norm(r.get("year")).isdigit() else 9999, str(r.get("img_id"))))
+    return hits[0] if hits else None
+
+
+def median_delta(deltas: list) -> np.ndarray:
+    """Médiane, point par point, des écarts des modèles disponibles (NaN ignorés)."""
+    a = np.vstack([np.asarray(d, dtype=float) for d in deltas])
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmedian(a, axis=0)
+
+
+def estimate_river_delta_ee(df: pd.DataFrame, lat_col: str, lon_col: str, rps: list[int], scenario: str, year: str, ee_project: Optional[str] = None,
+                            ee_account=None, on_progress: Optional[Callable[[int, int], None]] = None) -> tuple[dict, dict]:
+    """Écart de profondeur fluviale (m) futur − historique WRI Aqueduct à chaque période de retour, médiane des modèles climatiques disponibles
+    (écart calculé modèle par modèle : image future − image historique du MÊME modèle ; à défaut d'historique du modèle, historique « WATCH »).
+    Renvoie ({T: tableau d'écarts en m}, résumé). Aucune valeur = 0 (point hors zone modélisée)."""
+    lat = pd.to_numeric(df[lat_col], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(df[lon_col], errors="coerce").to_numpy(float)
+    valid = np.isfinite(lat) & np.isfinite(lon) & (abs(lat) <= 90) & (abs(lon) <= 180)
+    idx = np.nonzero(valid)[0]
+    init_ee(ee_project, ee_account)
+    rows = list_ee_river_images()
+    keys: dict[int, str] = {}
+    plan: dict[int, list] = {}                                   # {T: [(clé future, clé historique)]}
+    problems: dict[str, str] = {}
+    k = 0
+    for rp in rps:
+        for mod in RIVER_MODELS:
+            fut = pick_river_image(rows, scenario, year, rp, mod)
+            his = pick_river_image(rows, "historical", "hist", rp, mod) or pick_river_image(rows, "historical", "hist", rp, "watch")
+            if fut is None or his is None:
+                problems[f"RP{rp}/{mod}"] = "image absente"
+                continue
+            kf, kh = k, k + 1
+            k += 2
+            keys[kf], keys[kh] = str(fut["img_id"]), str(his["img_id"])
+            plan.setdefault(rp, []).append((kf, kh))
+    vals: dict = {}
+    if keys and len(idx):
+        n_chunks = -(-len(idx) // EE_CHUNK)
+        state = {"n": 0}
+
+        def tick():
+            state["n"] += 1
+            if on_progress:
+                on_progress(state["n"], n_chunks)
+        vals = sample_ee(keys, lon[idx], lat[idx], tick, 0.0)
+    out: dict = {}
+    for rp, pairs in plan.items():
+        deltas = []
+        for kf, kh in pairs:
+            if kf not in vals or kh not in vals:
+                continue
+            full_f, full_h = np.zeros(len(df)), np.zeros(len(df))
+            for i, a, b in zip(idx, vals[kf], vals[kh]):
+                full_f[i] = a if a is not None and math.isfinite(a) and a > 0 else 0.0
+                full_h[i] = b if b is not None and math.isfinite(b) and b > 0 else 0.0
+            deltas.append(full_f - full_h)
+        if deltas:
+            out[rp] = median_delta(deltas)
+    summary = {"points": len(df), "periodes": sorted(out), "modeles_par_periode": {rp: len(p) for rp, p in plan.items()}, "problemes": problems,
+               "scenario": scenario, "annee": year, "source": "Earth Engine, WRI Aqueduct (fluvial)"}
+    return out, summary
