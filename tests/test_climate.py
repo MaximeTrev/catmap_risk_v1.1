@@ -1,0 +1,54 @@
+import numpy as np
+import pandas as pd
+
+from catmap import climate as cl
+from catmap import globalrisk as gr
+
+
+def test_warming_table_and_baseline():
+    assert cl.warming("fort", 2080) == 4.4 and cl.warming("faible", 2030) == 1.5
+    assert cl.delta_warming("fort", 2080, 1.2) == 3.2 and cl.delta_warming("faible", 2030, 2.0) == 0.0
+
+
+def test_rain_multiplier_and_rp_shift():
+    assert abs(cl.rain_multiplier(2) - 1.14) < 1e-12
+    s = {2: [40.0], 10: [62.5], 100: [90.0]}
+    assert abs(cl.equivalent_rp(s, 62.5, 1.0) - 10) < 1e-9
+    assert cl.equivalent_rp(s, 62.5, 1.14) < 10 and np.isnan(cl.equivalent_rp(s, 10.0, 1.0))
+
+
+def test_interp_by_warming():
+    h, a, b = np.array([0.0]), np.array([1.0]), np.array([3.0])
+    assert cl.interp_by_warming(h, a, b, 0.5, 1.0, 3.0)[0] == 0.5
+    assert cl.interp_by_warming(h, a, b, 2.0, 1.0, 3.0)[0] == 2.0
+    assert cl.interp_by_warming(h, a, b, 0.0, 1.0, 3.0)[0] == 0.0
+
+
+def test_multiplier_honesty():
+    assert cl.multiplier("seisme", "fort", 2080)[0] == 1.0
+    assert cl.multiplier("vent", "fort", 2080)[0] is None
+    assert cl.multiplier("vent", "fort", 2080, user={"vent": 1.05})[0] == 1.05
+
+
+def test_future_frame_and_analyse():
+    df = pd.DataFrame({"vent_RP10_gust": [20.0, 25.0], "vent_RP100_gust": [30.0, 35.0], "seisme_RP475_pga": [0.1, 0.2]})
+    fut, notes = cl.future_frame(df, "fort", 2080, user={"vent": 1.1})
+    assert np.allclose(fut["vent_RP100_gust"], [33.0, 38.5]) and np.allclose(fut["seisme_RP475_pga"], df["seisme_RP475_pga"])
+    same, _ = cl.future_frame(df, "fort", 2080)
+    assert np.allclose(same["vent_RP100_gust"], df["vent_RP100_gust"])
+    sub = pd.DataFrame({"submersion_RP100_raw": [0.0, 0.4]})
+    aq = {"rcp4p5": {100: np.array([0.2, 0.8])}, "rcp8p5": {100: np.array([0.5, 1.4])}}
+    f_med, _ = cl.future_frame(sub, "median", 2050, submersion=aq)
+    assert np.allclose(f_med["submersion_RP100_raw"], [0.2, 0.8])
+    f_low, _ = cl.future_frame(sub, "faible", 2050, submersion=aq)
+    assert 0.0 < f_low["submersion_RP100_raw"][1] < 0.8 + 1e-9 and f_low["submersion_RP100_raw"][1] > 0.4
+    cfg = gr.Config(rps=(100,))
+    res = cl.analyse_future(df, cfg, "fort", [2050, 2080], user={"vent": 1.3})
+    assert res[2080][0]["analyse_vent_RP100_niveau_A"].mean() >= gr.analyse(df, cfg)[0]["analyse_vent_RP100_niveau_A"].mean()
+
+
+def test_radar_values_mask():
+    df = pd.DataFrame({"vent_RP100_gust": [10.0, 30.0, 40.0]})
+    out, _ = gr.analyse(df, gr.Config(rps=(100,)))
+    v = gr.radar_values_mask(out, ["vent"], 100, "A", [False, True, True])
+    assert v["vent"] > gr.radar_values_mask(out, ["vent"], 100, "A", [True, False, False])["vent"]
