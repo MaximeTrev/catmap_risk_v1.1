@@ -4382,7 +4382,14 @@ def _gust_zone_block() -> None:
         st.session_state.pop("gz_cells", None)
         st.rerun()
     per = _scenario_perimeter("gz_")
-    step = int(st.select_slider("Palier d'enregistrement (% des mailles)", options=[1, 2, 5, 10, 20], value=5, key="gz_step"))
+    c_a, c_b, c_c = st.columns(3)
+    step = int(c_a.select_slider("Palier d'enregistrement (% des mailles)", options=[1, 2, 5, 10, 20], value=5, key="gz_step"))
+    save_min = int(c_b.select_slider("Enregistrement au moins toutes les (min ; 0 = paliers seuls)", options=[0, 5, 10, 15, 30, 60], value=10, key="gz_save_min",
+                                     help="Sauvegarde dans le cache durable (dépôt GitHub privé) dès que ce délai est écoulé, même si le palier en % n'est pas atteint : utile quand le calcul est lent."))
+    workers = int(c_c.select_slider("Requêtes CDS simultanées (demandées)", options=[1, 2, 3, 4, 5, 6, 8], value=3, key="gz_workers",
+                                    help="Le CDS ne publie pas de plafond par utilisateur. CatMap part de ce nombre, le réduit automatiquement quand le CDS répond « file pleine » "
+                                         "(le plafond appris est partagé par tous les calculs du compte : vent, CMIP6, EURO-CORDEX), puis le remonte d'un cran après une série de succès. "
+                                         "Le débit mesuré (fichiers par minute) ci-dessous indique si plus de requêtes simultanées font gagner du temps. 1 = comportement séquentiel historique."))
     if st.button("Compter les mailles terrestres", key="gz_count"):
         try:
             ee_p, ee_a = _ee_credentials()
@@ -4403,7 +4410,7 @@ def _gust_zone_block() -> None:
                 cache = gcc.from_secrets(_secrets(), dict(os.environ))
                 if not cache.persistent:
                     st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le précalcul serait perdu au redémarrage.")
-                elif not gzn.start(cells, client, cache, step):
+                elif not gzn.start(cells, client, cache, step, workers=workers, save_every_s=save_min * 60.0):
                     st.warning("Un précalcul est déjà en cours : voir ci-dessous.")
             except Exception as e:                                  # noqa: BLE001
                 st.error(f"Précalcul : {type(e).__name__} : {str(e)[:300]}")
@@ -4417,6 +4424,15 @@ def _gust_zone_view() -> None:
     if js["running"]:
         ss["gz_was_running"] = True
         st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} mailles parcourues ({js['skipped']} déjà en cache, {js['errors']} en échec)")
+        gt = js.get("gate", {})
+        eta = js.get("eta_s")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Débit (5 min)", f"{js.get('rate_min', 0):.2f} fichiers/min")
+        k2.metric("Débit moyen", f"{js.get('rate_avg_min', 0):.2f} fichiers/min")
+        k3.metric("Simultanées (plafond / demandé)", f"{gt.get('limit', 1)} / {js.get('workers', 1)}" if js.get("workers", 1) > 1 else "1 (séquentiel)")
+        k4.metric("Temps restant estimé", "—" if not eta else (f"{eta / 3600:.1f} h" if eta < 48 * 3600 else f"{eta / 86400:.1f} j"))
+        if gt.get("table") and js.get("workers", 1) > 1:
+            _stretch(st.dataframe, pd.DataFrame(gt["table"]).rename(columns={"simultanees": "Requêtes simultanées", "fichiers": "Fichiers", "minutes": "Minutes", "fichiers_par_min": "Fichiers/min"}), hide_index=True)
         if st.button("Arrêter le précalcul", key="gz_stop"):
             gzn.stop()
     elif ss.pop("gz_was_running", False):
