@@ -6944,7 +6944,7 @@ def _global_section():
                "médian = SSP2-4.5, fort = SSP5-8.5 (≈ RCP2.6 / 4.5 / 8.5) ; horizons 2030, 2050, 2080 = périodes 2021-2040, 2041-2060, 2081-2100 (réchauffement mondial, "
                "AR6 tableau SPM.1).\n\n**Submersion** : profondeurs WRI Aqueduct (RCP4.5, RCP8.5). **Débordement** : écart fluvial Aqueduct (futur − historique, médiane de 4 modèles climatiques, 1 km) ajouté à la hauteur de la carte JRC, borné à 0 (hypothèse CatMap : un écart grossier appliqué à une carte plus fine). Pour les deux, le scénario faible n'existe pas dans Aqueduct : il est interpolé par le "
                "réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
-               "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur. **Grêle, RGA, ruissellement** : non modifiés pour l'instant. "
+               "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur ou appliquer le facteur des cyclones tropicaux (Knutson et al. 2020) dans une bande de latitude. **Grêle, RGA, ruissellement** : non modifiés pour l'instant. "
                "Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n" + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "knutson_tc", "gee"), wide=True,
                label_style="font-size:.875rem")
     c1, c2, c3 = st.columns(3)
@@ -6952,12 +6952,23 @@ def _global_section():
     hz = c2.multiselect("Horizons", list(cl_.HORIZONS), default=list(cl_.HORIZONS), format_func=lambda h: f"{h} ({cl_.HORIZONS[h]})", key="gl_hz")
     baseline = float(c3.number_input("Réchauffement déjà présent dans l'historique (°C, vs 1850-1900)", min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base",
                                      help="Valeur non fournie par CatMap : à renseigner avec une source. 0 = tout le réchauffement AR6 est compté comme à venir (majorant)."))
-    user_f = {}
+    user_f, tc_cfg = {}, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
     if csc != "(aucun)" and wind_keys:
-        wf = st.number_input("Facteur sur la rafale à période de retour fixe (vent, tempête) ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf",
-                             help="Aucune valeur par défaut sourcée : le signe du changement en Europe n'est pas robuste (Severino et al. 2024).")
-        user_f = {k: float(wf) for k in wind_keys}
+        wmode = st.radio("Vent et tempête", ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)"], horizontal=True, key="gl_wmode",
+                         help="Aucun facteur par défaut : le signe du changement des tempêtes en Europe n'est pas robuste (Severino et al. 2024). « Facteur saisi » : multiplicateur "
+                              "global de la rafale à période de retour fixe. « Cyclones tropicaux » : vent maximal environ +5 % à +2 °C (fourchette 1 à 10 %), ramené à un "
+                              "coefficient par °C (hypothèse de linéarité CatMap) et appliqué aux points dont la latitude absolue est dans la bande choisie (hypothèse CatMap, non "
+                              "sourcée). Les rafales ERA5 ne représentent pas bien les cyclones : à lire avec prudence.")
+        if wmode == "Facteur saisi":
+            wf = st.number_input("Facteur sur la rafale à période de retour fixe ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf")
+            user_f = {k: float(wf) for k in wind_keys}
+        elif wmode.startswith("Cyclones"):
+            w1, w2, w3 = st.columns(3)
+            lo_ = float(w1.number_input("Latitude absolue min (°)", min_value=0.0, max_value=60.0, value=5.0, step=1.0, key="gl_tc_lo"))
+            hi_ = float(w2.number_input("Latitude absolue max (°)", min_value=0.0, max_value=60.0, value=30.0, step=1.0, key="gl_tc_hi"))
+            case_ = w3.selectbox("Cas", ["central", "bas", "haut"], key="gl_tc_case", help="Fourchette de Knutson et al. : +1 % (bas), +5 % (central), +10 % (haut) à +2 °C.")
+            tc_cfg = {"lat_col": lat_c, "band": (lo_, hi_), "case": case_}
     has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
     if csc != "(aucun)" and hz and (has_sub or has_deb):
         if st.button("Lire submersion et débordement futurs (WRI Aqueduct, Earth Engine)", key="gl_aq"):
@@ -6995,7 +7006,7 @@ def _global_section():
     out_t, _ = gr_.analyse(got["base"], cfg_t)
     fut = {}
     if csc != "(aucun)" and hz:
-        fut = cl_.analyse_future(got["base"], cfg_t, csc, hz, baseline, user_f, aq_by_h, rv_by_h)
+        fut = cl_.analyse_future(got["base"], cfg_t, csc, hz, baseline, user_f, aq_by_h, rv_by_h, tc_cfg)
         for h in hz:
             for note in dict.fromkeys(fut[h][1]):
                 if h == hz[0]:
@@ -7043,7 +7054,7 @@ def _global_section():
         grid_e = sorted(cfg.rps)
         cfg_e = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=tuple(grid_e), n_classes=n)
         base_e, _ = gr_.analyse(got["base"], cfg_e)
-        fut_e = cl_.analyse_future(got["base"], cfg_e, csc, hz, baseline, user_f, aq_by_h, rv_by_h)
+        fut_e = cl_.analyse_future(got["base"], cfg_e, csc, hz, baseline, user_f, aq_by_h, rv_by_h, tc_cfg)
         rows_e = []
         for t_ in grid_e:
             c_ = f"analyse_moyen_RP{t_}_niveau_{tag_e}"
