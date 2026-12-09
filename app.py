@@ -6790,19 +6790,23 @@ def _gl_radar(keys: list, vals: dict, title: str, n: int, extra: Optional[list] 
         st.caption("Sans valeur à cette période de retour (tracés à 0) : " + ", ".join(miss) + ".")
 
 
-def _gl_aqueduct_future(base: pd.DataFrame, lat_c: str, lon_c: str, horizons, rps) -> dict:
-    """Profondeurs WRI Aqueduct (percentile 50 du niveau de la mer, sans subsidence) en RCP4.5 et RCP8.5 à chaque horizon : {h: {scénario: {T: tableau}}}."""
+def _gl_aqueduct_future(base: pd.DataFrame, lat_c: str, lon_c: str, horizons, rps_coast, rps_river=()) -> dict:
+    """WRI Aqueduct, lu via Earth Engine. Submersion : profondeurs RCP4.5 et RCP8.5 (percentile 50 du niveau de la mer, sans subsidence). Débordement : écarts
+    fluviaux futur − historique. Renvoie {"coast": {h: {scénario: {T: tableau}}}, "river": {h: {scénario: {T: tableau d'écarts}}}}."""
     ee_p, ee_a = _ee_credentials()
     if not ee_p:
         raise RuntimeError("identifiants Earth Engine absents des secrets (EE_PROJECT, EE_SERVICE_ACCOUNT)")
-    rps = [r for r in rps if r in coast.RPS]
-    res = {}
+    rc = [r for r in rps_coast if r in coast.RPS]
+    out = {"coast": {}, "river": {}}
     for h in horizons:
-        res[h] = {}
         for sc in ("rcp4p5", "rcp8p5"):
-            r, _ = coast.estimate_depths_ee(base, lat_c, lon_c, rps, sc, "nosub", str(h), projection="50", ee_project=ee_p, ee_account=ee_a)
-            res[h][sc] = {t: pd.to_numeric(r[coast.column_name(t)], errors="coerce").to_numpy(float) for t in rps}
-    return res
+            if rc:
+                r, _ = coast.estimate_depths_ee(base, lat_c, lon_c, rc, sc, "nosub", str(h), projection="50", ee_project=ee_p, ee_account=ee_a)
+                out["coast"].setdefault(h, {})[sc] = {t: pd.to_numeric(r[coast.column_name(t)], errors="coerce").to_numpy(float) for t in rc}
+            if rps_river:
+                d, _ = coast.estimate_river_delta_ee(base, lat_c, lon_c, [r_ for r_ in rps_river if r_ in coast.RPS], sc, str(h), ee_project=ee_p, ee_account=ee_a)
+                out["river"].setdefault(h, {})[sc] = d
+    return out
 
 
 def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label: str, n: int) -> None:
@@ -6938,9 +6942,9 @@ def _global_section():
     st.markdown("**Changement climatique (facultatif)**")
     _help_line("Méthode du changement climatique", "Chaque horizon ajoute un tracé en pointillés au radar, dans une autre couleur. Scénarios du GIEC AR6 : faible = SSP1-2.6, "
                "médian = SSP2-4.5, fort = SSP5-8.5 (≈ RCP2.6 / 4.5 / 8.5) ; horizons 2030, 2050, 2080 = périodes 2021-2040, 2041-2060, 2081-2100 (réchauffement mondial, "
-               "AR6 tableau SPM.1).\n\n**Submersion** : profondeurs WRI Aqueduct (RCP4.5, RCP8.5) ; le scénario faible n'existe pas dans Aqueduct : il est interpolé par le "
+               "AR6 tableau SPM.1).\n\n**Submersion** : profondeurs WRI Aqueduct (RCP4.5, RCP8.5). **Débordement** : écart fluvial Aqueduct (futur − historique, médiane de 4 modèles climatiques, 1 km) ajouté à la hauteur de la carte JRC, borné à 0 (hypothèse CatMap : un écart grossier appliqué à une carte plus fine). Pour les deux, le scénario faible n'existe pas dans Aqueduct : il est interpolé par le "
                "réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
-               "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur. **Grêle, débordement, RGA, ruissellement** : non modifiés pour l'instant. "
+               "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur. **Grêle, RGA, ruissellement** : non modifiés pour l'instant. "
                "Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n" + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "knutson_tc", "gee"), wide=True,
                label_style="font-size:.875rem")
     c1, c2, c3 = st.columns(3)
@@ -6954,20 +6958,25 @@ def _global_section():
         wf = st.number_input("Facteur sur la rafale à période de retour fixe (vent, tempête) ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf",
                              help="Aucune valeur par défaut sourcée : le signe du changement en Europe n'est pas robuste (Severino et al. 2024).")
         user_f = {k: float(wf) for k in wind_keys}
-    sub_cols = "submersion" in summ["aleas"]
-    if csc != "(aucun)" and hz and sub_cols:
-        if st.button("Lire la submersion future (WRI Aqueduct, Earth Engine)", key="gl_aq"):
+    has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
+    if csc != "(aucun)" and hz and (has_sub or has_deb):
+        if st.button("Lire submersion et débordement futurs (WRI Aqueduct, Earth Engine)", key="gl_aq"):
             try:
-                rps_s = sorted(gr_.detect(got["base"])["submersion"]["rps"])
+                det_b = gr_.detect(got["base"])
+                rs = sorted(det_b["submersion"]["rps"]) if has_sub else []
+                rr = sorted(det_b["debordement"]["rps"]) if has_deb else []
                 with st.spinner("Lecture des profondeurs Aqueduct RCP4.5 et RCP8.5…"):
-                    st.session_state["gl_aq_res"] = {"name": name, "n": len(got["base"]), "hz": tuple(hz), "data": _gl_aqueduct_future(got["base"], lat_c, lon_c, hz, rps_s)}
+                    st.session_state["gl_aq_res"] = {"name": name, "n": len(got["base"]), "hz": tuple(hz),
+                                                     "data": _gl_aqueduct_future(got["base"], lat_c, lon_c, hz, rs, rr)}
             except Exception as e:                                 # noqa: BLE001
-                st.error(f"Submersion future indisponible : {type(e).__name__} : {str(e)[:200]}")
+                st.error(f"Lecture Aqueduct indisponible : {type(e).__name__} : {str(e)[:200]}")
         aq = st.session_state.get("gl_aq_res")
         if not (aq and aq["name"] == name and aq["n"] == len(got["base"])):
-            st.caption("Submersion future non lue : la submersion reste à sa valeur actuelle dans les tracés climatiques.")
+            st.caption("Valeurs futures Aqueduct non lues : submersion et débordement restent à leur valeur actuelle dans les tracés climatiques.")
     aq = st.session_state.get("gl_aq_res")
-    aq_by_h = aq["data"] if aq and aq["name"] == name and aq["n"] == len(got["base"]) else None
+    aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(got["base"]))
+    aq_by_h = aq["data"]["coast"] if aq_ok else None
+    rv_by_h = aq["data"]["river"] if aq_ok else None
 
     st.markdown("**Radar des niveaux par aléa**")
     r1, r2, r3 = st.columns(3)
@@ -6986,7 +6995,7 @@ def _global_section():
     out_t, _ = gr_.analyse(got["base"], cfg_t)
     fut = {}
     if csc != "(aucun)" and hz:
-        fut = cl_.analyse_future(got["base"], cfg_t, csc, hz, baseline, user_f, aq_by_h)
+        fut = cl_.analyse_future(got["base"], cfg_t, csc, hz, baseline, user_f, aq_by_h, rv_by_h)
         for h in hz:
             for note in dict.fromkeys(fut[h][1]):
                 if h == hz[0]:
@@ -7034,7 +7043,7 @@ def _global_section():
         grid_e = sorted(cfg.rps)
         cfg_e = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=tuple(grid_e), n_classes=n)
         base_e, _ = gr_.analyse(got["base"], cfg_e)
-        fut_e = cl_.analyse_future(got["base"], cfg_e, csc, hz, baseline, user_f, aq_by_h)
+        fut_e = cl_.analyse_future(got["base"], cfg_e, csc, hz, baseline, user_f, aq_by_h, rv_by_h)
         rows_e = []
         for t_ in grid_e:
             c_ = f"analyse_moyen_RP{t_}_niveau_{tag_e}"
