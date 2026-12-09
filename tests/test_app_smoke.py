@@ -50,6 +50,7 @@ def make_fakes(script):
         return wrap(a[0]) if a and callable(a[0]) else wrap
 
     st.cache_resource, st.cache_data = deco, deco
+    st.fragment = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda f: f))
     st.radio = lambda label, options=None, **k: script.get(k.get("key") or label, options[0])
     st.text_input = lambda label, **k: script.get(k.get("key"), "")
     st.text_area = lambda label, **k: script.get(k.get("key"), "")
@@ -58,6 +59,7 @@ def make_fakes(script):
     st.date_input = lambda label, value=None, **k: value
     st.multiselect = lambda label, options=None, default=None, **k: script.get(k.get("key"), default or [])
     st.slider = lambda label, mn, mx, value, *a, **k: value
+    st.select_slider = lambda label, options=None, value=None, **k: script.get(k.get("key"), value if value is not None else options[0])
     if not hasattr(st, "number_input"):
         st.number_input = lambda label, *a, **k: k.get("value", 0.0)
     st.line_chart = rec("line_chart")
@@ -77,13 +79,14 @@ def make_fakes(script):
         setattr(st, n, rec(n))
     st.column_config = M()
     plotly = types.ModuleType("plotly"); px = types.ModuleType("plotly.express"); px.pie = M(); plotly.express = px
+    go = types.ModuleType("plotly.graph_objects"); go.Figure = M(); go.Scatterpolar = M(); go.Scatter = M(); plotly.graph_objects = go
     folium = M(); sf = types.ModuleType("streamlit_folium"); sf.st_folium = rec("st_folium")
     comp = types.ModuleType("streamlit.components"); comp_v1 = types.ModuleType("streamlit.components.v1")
     comp_v1.html = rec("components_html"); comp.v1 = comp_v1; st.components = comp
     comp_v1.declare_component = lambda *a, **k: (lambda **kw: None)
     st.spinner = lambda *a, **k: Container(st)
     st.container = lambda *a, **k: Container(st)
-    return {"streamlit.components": comp, "streamlit.components.v1": comp_v1, "streamlit": st, "plotly": plotly, "plotly.express": px, "folium": folium, "folium.plugins": folium.plugins,
+    return {"streamlit.components": comp, "streamlit.components.v1": comp_v1, "streamlit": st, "plotly": plotly, "plotly.express": px, "plotly.graph_objects": go, "folium": folium, "folium.plugins": folium.plugins,
             "streamlit_folium": sf}, st
 
 
@@ -831,11 +834,33 @@ class TestAppSmoke(unittest.TestCase):
         self.assertIn("rr_result", st.session_state)
         self.assertTrue([c for c in st.calls if c[0] == "download"])
 
+    def _gl_run(self, scope, scn="fort", extra=None):
+        import numpy as np
+        import pandas as pd
+        n = 5
+        df = pd.DataFrame({"name": list("ABCDE"), "lat": np.linspace(44, 48, n), "long": np.linspace(1, 5, n), "pays": ["FR", "FR", "DE", "DE", "ES"],
+                           "vent_RP10_gust": [20.0, 22, 25, 27, 30], "vent_RP100_gust": [28.0, 30, 33, 36, 40], "seisme_RP475_pga": [0.05, 0.1, 0.2, 0.3, 0.1],
+                           "submersion_RP10_raw": [0.0, 0.1, 0.0, 0.4, 0.0], "submersion_RP100_raw": [0.0, 0.3, 0.1, 0.9, 0.0]})
+        script = {"gl_scn": scn, "gl_scope": scope, "button:Calculer l'analyse globale": True, "gl_wf": 1.1}
+        script.update(extra or {})
+        app, st = self.load(script)
+        app._points_input = lambda kp: (df, "lat", "long", "pts.csv")
+        app._global_section()
+        return app, st
+
+    def test_global_climate_radar_scopes(self):
+        for scope in ("Moyenne du portefeuille", "Un bâtiment", "Bâtiment par bâtiment", "Pays par pays"):
+            app, st = self._gl_run(scope)
+            self.assertFalse([c for c in st.calls if c[0] == "error"], (scope, st.calls))
+            self.assertTrue([c for c in st.calls if c[0] == "plotly_chart"], scope)
+        app, st = self._gl_run("Moyenne du portefeuille", scn="(aucun)")
+        self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
+
     def test_grele_tab_between_seisme_and_georisques(self):
         app, st = self.load({})
         app.page_risques_climatiques()
         labels = [c[1] for c in st.calls if c[0] == "tabs"][0]
-        self.assertEqual(labels, ["Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Géorisques"])
+        self.assertEqual(labels, ["Analyse globale", "Débordement et submersion", "Ruissellement", "Vent & tempête", "Séisme", "Grêle", "Sécheresse", "Géorisques"])
 
     def test_wind_fit_viewer(self):
         import pandas as pd
