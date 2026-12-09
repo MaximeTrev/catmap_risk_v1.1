@@ -1,0 +1,140 @@
+"""Changement climatique par scénario d'émission : scénarios, niveaux de réchauffement, facteurs par aléa, colonnes « futures » pour l'analyse globale.
+
+Scénarios (rapport du GIEC AR6, groupe I) : faible = SSP1-2.6, médian = SSP2-4.5, fort = SSP5-8.5 (équivalents approximatifs RCP2.6 / RCP4.5 / RCP8.5).
+Horizons « 2030 / 2050 / 2080 » = périodes AR6 2021-2040, 2041-2060, 2081-2100.
+
+Honnêteté des données :
+- Réchauffement mondial (AR6, résumé pour décideurs, tableau SPM.1, par rapport à 1850-1900) : lu dans le texte du résumé.
+- Le réchauffement DÉJÀ présent dans l'échantillon historique (ex. 1951-2025) n'est PAS sourcé ici : il est un paramètre ``baseline`` (0 par défaut = majorant
+  de l'effet, car tout le réchauffement serait compté comme à venir). À renseigner avec une valeur sourcée.
+- Précipitations extrêmes : environ +7 % par °C (AR6, SPM B.2.4, confiance élevée). Séisme : facteur 1 (le climat n'agit pas sur la sismicité tectonique).
+- Vent, tempête : le signe du changement en Europe n'est pas robuste (dispersion entre modèles) ; AUCUN facteur par défaut, uniquement un facteur saisi
+  par l'utilisateur. Grêle et sécheresse : pas de facteur mondial, non modifiés.
+- Submersion marine : profondeurs WRI Aqueduct (RCP4.5 et RCP8.5) ; le scénario faible est interpolé par le réchauffement entre l'historique et RCP4.5.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+from . import globalrisk as gr
+
+SCENARIOS = {
+    "faible": {"label": "Faible (SSP1-2.6 ≈ RCP2.6)", "ssp": "SSP1-2.6", "rcp": "RCP2.6"},
+    "median": {"label": "Médian (SSP2-4.5 ≈ RCP4.5)", "ssp": "SSP2-4.5", "rcp": "RCP4.5"},
+    "fort": {"label": "Fort (SSP5-8.5 ≈ RCP8.5)", "ssp": "SSP5-8.5", "rcp": "RCP8.5"},
+}
+HORIZONS = {2030: "2021-2040", 2050: "2041-2060", 2080: "2081-2100"}
+HORIZON_COLORS = {2030: "#1e88e5", 2050: "#8e24aa", 2080: "#d81b60"}
+# Réchauffement mondial moyen en °C par rapport à 1850-1900, AR6 WGI SPM tableau SPM.1 (meilleure estimation).
+WARMING = {("faible", 2030): 1.5, ("faible", 2050): 1.7, ("faible", 2080): 1.8,
+           ("median", 2030): 1.5, ("median", 2050): 2.0, ("median", 2080): 2.7,
+           ("fort", 2030): 1.6, ("fort", 2050): 2.4, ("fort", 2080): 4.4}
+WARMING_RANGE = {("faible", 2030): (1.2, 1.8), ("faible", 2050): (1.3, 2.2), ("faible", 2080): (1.3, 2.4),
+                 ("median", 2030): (1.2, 1.8), ("median", 2050): (1.6, 2.5), ("median", 2080): (2.1, 3.5),
+                 ("fort", 2030): (1.3, 1.9), ("fort", 2050): (1.9, 3.0), ("fort", 2080): (3.3, 5.7)}
+RAIN_PER_DEG = 0.07
+AQUEDUCT = {"median": "rcp4p5", "fort": "rcp8p5"}          # scénarios directement disponibles dans WRI Aqueduct
+
+REF_NOTE = ("Réchauffement : GIEC AR6 GTI, résumé pour décideurs, tableau SPM.1. Précipitations extrêmes : +7 % par °C (AR6 SPM B.2.4, confiance élevée). "
+            "Submersion : WRI Aqueduct Floods v2 (RCP4.5 et RCP8.5) ; scénario faible interpolé par le réchauffement. Vent et tempête : aucun facteur par défaut "
+            "(signe non robuste en Europe, Severino et al. 2024, NHESS 24, 1555). Réchauffement déjà présent dans l'historique : paramètre à renseigner.")
+
+
+def warming(scn: str, horizon: int) -> float:
+    return WARMING[(scn, int(horizon))]
+
+
+def delta_warming(scn: str, horizon: int, baseline: float = 0.0) -> float:
+    """Réchauffement additionnel par rapport à l'échantillon historique (jamais négatif)."""
+    return max(0.0, warming(scn, horizon) - float(baseline))
+
+
+def rain_multiplier(d_t: float) -> float:
+    return 1.0 + RAIN_PER_DEG * float(d_t)
+
+
+def scale_series(series_by_rp: dict, m: float) -> dict:
+    return {t: np.asarray(v, dtype=float) * m for t, v in series_by_rp.items()}
+
+
+def equivalent_rp(series_by_rp: dict, value: float, m: float = 1.0) -> float:
+    """Période de retour future d'une intensité de référence ``value`` quand les intensités sont multipliées par ``m`` : on cherche T tel que m·I(T) = value
+    (interpolation linéaire en ln T sur une série non décroissante ; NaN hors de l'intervalle)."""
+    rps = sorted(series_by_rp)
+    iv = np.array([float(np.asarray(series_by_rp[t]).ravel()[0]) for t in rps]) * m
+    if not len(rps) or value < iv[0] or value > iv[-1]:
+        return float("nan")
+    return float(np.exp(np.interp(value, iv, np.log(rps))))
+
+
+def interp_by_warming(hist, mid, high, d_t: float, d_mid: float, d_high: float):
+    """Valeur au réchauffement ``d_t`` par interpolation linéaire par morceaux entre historique (0), scénario médian (``d_mid``) et fort (``d_high``)."""
+    h, a, b = (np.asarray(x, dtype=float) for x in (hist, mid, high))
+    if d_t <= 0:
+        return h
+    if d_mid > 0 and d_t <= d_mid:
+        return h + (a - h) * (d_t / d_mid)
+    if d_high <= d_mid:
+        return a
+    return a + (b - a) * min(1.0, (d_t - d_mid) / (d_high - d_mid))
+
+
+def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None) -> tuple[Optional[float], str]:
+    """(facteur multiplicatif sur l'intensité à période de retour fixe, note). ``None`` = aléa non modifié."""
+    d_t = delta_warming(scn, horizon, baseline)
+    if key == "seisme":
+        return 1.0, "Séisme : facteur 1 (sismicité tectonique non affectée par le climat)."
+    if user and key in user and user[key] is not None:
+        return float(user[key]), f"{gr.HAZARDS[key].label} : facteur saisi par l'utilisateur (×{float(user[key]):g})."
+    if key in ("vent", "tempete"):
+        return None, f"{gr.HAZARDS[key].label} : non modifié (aucun facteur sourcé ; signe du changement non robuste en Europe)."
+    if key == "grele":
+        return None, "Grêle : non modifiée (pas de facteur mondial)."
+    if key in ("rga", "ruissellement"):
+        return None, f"{gr.HAZARDS[key].label} : non modifié (classe fixe)."
+    if key == "debordement":
+        return None, "Débordement : non modifié pour l'instant (delta WRI Aqueduct fluvial à venir)."
+    return None, f"{key} : non modifié."
+
+
+def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None,
+                 submersion: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
+    """Copie de ``df`` dont les colonnes d'intensité par période de retour sont remplacées par leur valeur future. ``submersion`` : dictionnaire
+    ``{"hist": {T: array}, "rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée."""
+    out = df.copy()
+    notes: list = []
+    det = gr.detect(df)
+    d_t = delta_warming(scn, horizon, baseline)
+    for k, d in det.items():
+        if d["fixed"]:
+            continue
+        if k == "submersion" and submersion:
+            d_mid = delta_warming("median", horizon, baseline)
+            d_high = delta_warming("fort", horizon, baseline)
+            for t, c in d["rps"].items():
+                if t in submersion.get("rcp4p5", {}) and t in submersion.get("rcp8p5", {}):
+                    hist = pd.to_numeric(df[c], errors="coerce").to_numpy(float)
+                    out[c] = interp_by_warming(hist, submersion["rcp4p5"][t], submersion["rcp8p5"][t], d_t, d_mid, d_high)
+            notes.append("Submersion : profondeurs WRI Aqueduct" + (" (scénario faible interpolé par le réchauffement)." if scn == "faible" else "."))
+            continue
+        m, note = multiplier(k, scn, horizon, baseline, user)
+        notes.append(note)
+        if m is not None and m != 1.0:
+            for c in d["rps"].values():
+                out[c] = pd.to_numeric(df[c], errors="coerce") * m
+    return out, notes
+
+
+def analyse_future(df: pd.DataFrame, cfg: "gr.Config", scn: str, horizons, baseline: float = 0.0, user: Optional[dict] = None,
+                   submersion_by_h: Optional[dict] = None) -> dict:
+    """{horizon: (table d'analyse, notes)} pour un scénario."""
+    res = {}
+    for h in horizons:
+        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h))
+        out, _ = gr.analyse(fut, cfg)
+        res[h] = (out, notes)
+    return res
