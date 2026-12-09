@@ -12,6 +12,7 @@ import base64
 import io
 import math
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -135,6 +136,7 @@ class Cache:
         self.dirty: set = set()
         self.last_error: Optional[str] = None
         self.saved = 0
+        self.lock = threading.RLock()                                # accès concurrents (calculs parallèles)
 
     def _tile(self, name: str) -> dict:
         if name not in self.tiles:
@@ -147,16 +149,22 @@ class Cache:
         return self.tiles[name]
 
     def lookup(self, cell) -> Optional[tuple]:
-        rec = self._tile(tile_of(cell)).get(cell)
+        with self.lock:
+            rec = self._tile(tile_of(cell)).get(cell)
         return rec if rec is not None else self.base.get(cell)
 
     def put(self, cell, loc: float, alpha: float, k: float, n: int, y0: int, y1: int, p98: float = float("nan")) -> None:
         name = tile_of(cell)
-        self._tile(name)[cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1), float(p98))
-        self.dirty.add(name)
+        with self.lock:
+            self._tile(name)[cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1), float(p98))
+            self.dirty.add(name)
 
     def flush(self) -> int:
         """Enregistre les tuiles modifiées (fusionnées avec la version distante). Renvoie le nombre de tuiles écrites ; en cas d'erreur : ``last_error``, tuiles gardées."""
+        with self.lock:
+            return self._flush()
+
+    def _flush(self) -> int:
         done = 0
         for name in sorted(self.dirty):
             try:
