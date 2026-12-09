@@ -856,6 +856,21 @@ class TestAppSmoke(unittest.TestCase):
         app, st = self._gl_run("Moyenne du portefeuille", scn="(aucun)")
         self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
 
+    def test_global_climate_with_aqueduct_data(self):
+        import numpy as np
+        z = np.zeros(5)
+        coast_d = {h: {"rcp4p5": {10: z + 0.2, 100: z + 0.4}, "rcp8p5": {10: z + 0.3, 100: z + 0.8}} for h in (2030, 2050, 2080)}
+        river_d = {h: {"rcp4p5": {10: z + 0.1}, "rcp8p5": {10: z + 0.2}} for h in (2030, 2050, 2080)}
+        app2, st2 = self.load({"gl_scn": "fort", "gl_scope": "Moyenne du portefeuille", "button:Calculer l'analyse globale": True})
+        st2.session_state["gl_aq_res"] = {"name": "pts.csv", "n": 5, "hz": (2030, 2050, 2080), "data": {"coast": coast_d, "river": river_d}}
+        import pandas as pd
+        df = pd.DataFrame({"name": list("ABCDE"), "lat": np.linspace(44, 48, 5), "long": np.linspace(1, 5, 5), "debordement_RP10_raw": [0.0, 0.1, 0.0, 0.4, 0.0],
+                           "submersion_RP10_raw": [0.0, 0.1, 0.0, 0.4, 0.0], "submersion_RP100_raw": [0.0, 0.3, 0.1, 0.9, 0.0]})
+        app2._points_input = lambda kp: (df, "lat", "long", "pts.csv")
+        app2._global_section()
+        self.assertFalse([c for c in st2.calls if c[0] == "error"], st2.calls)
+        self.assertTrue([c for c in st2.calls if c[0] == "plotly_chart"])
+
     def test_grele_tab_between_seisme_and_georisques(self):
         app, st = self.load({})
         app.page_risques_climatiques()
