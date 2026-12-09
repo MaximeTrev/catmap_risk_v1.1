@@ -14,6 +14,7 @@ contient que l'interface. Points clés par rapport à la v1 :
 from __future__ import annotations
 
 import html
+from typing import Optional
 import math
 import json
 import io
@@ -33,6 +34,7 @@ from catmap.naf import NafClassifier
 from catmap.overpass import OverpassClient
 from catmap.pipeline import geolocate
 from catmap.config import load_settings
+from catmap import climate as cl_
 from catmap import cyclone_map as cm
 from catmap import cyclone_risk as cr
 from catmap import cyclones as cy
@@ -6766,19 +6768,41 @@ def _gl_sources(base, lat_c, lon_c):
     return base
 
 
-def _gl_radar(keys: list, vals: dict, title: str, n: int) -> None:
+def _gl_radar(keys: list, vals: dict, title: str, n: int, extra: Optional[list] = None, key: Optional[str] = None) -> None:
+    """Radar des niveaux par aléa. ``extra`` : tracés supplémentaires [(nom, valeurs, couleur)] (horizons climatiques), superposés au tracé de référence."""
     import plotly.graph_objects as go
     labels = [gr_.HAZARDS[k].label for k in keys]
-    r = [0.0 if not np.isfinite(vals[k]) else vals[k] for k in keys]
     ticks = list(range(n))
-    fig = go.Figure(go.Scatterpolar(r=r + r[:1], theta=labels + labels[:1], fill="toself", name=title,
-                                    hovertemplate="%{theta} : niveau %{r:.2f}<extra></extra>"))
+    fig = go.Figure()
+
+    def add(name, v, color, fill, dash):
+        r = [0.0 if not np.isfinite(v[k]) else v[k] for k in keys]
+        fig.add_trace(go.Scatterpolar(r=r + r[:1], theta=labels + labels[:1], name=name, fill="toself" if fill else "none", line=dict(color=color, dash=dash, width=2),
+                                      opacity=0.55 if fill else 1.0, hovertemplate="%{theta} : niveau %{r:.2f}<extra>" + name + "</extra>"))
+    add("Aujourd'hui", vals, "#546e7a", True, "solid")
+    for nm, v, col in (extra or []):
+        add(nm, v, col, False, "dash")
     fig.update_layout(polar=dict(radialaxis=dict(range=[0, n - 1], tickvals=ticks, ticktext=[gr_.LEVEL_LABELS[i] if n == 4 else str(i) for i in ticks])),
-                      showlegend=False, title=title, margin=dict(t=60, b=30))
-    _stretch(st.plotly_chart, fig)
+                      showlegend=bool(extra), title=title, margin=dict(t=60, b=30))
+    _stretch(st.plotly_chart, fig, key=key) if key else _stretch(st.plotly_chart, fig)
     miss = [gr_.HAZARDS[k].label for k in keys if not np.isfinite(vals[k])]
     if miss:
         st.caption("Sans valeur à cette période de retour (tracés à 0) : " + ", ".join(miss) + ".")
+
+
+def _gl_aqueduct_future(base: pd.DataFrame, lat_c: str, lon_c: str, horizons, rps) -> dict:
+    """Profondeurs WRI Aqueduct (percentile 50 du niveau de la mer, sans subsidence) en RCP4.5 et RCP8.5 à chaque horizon : {h: {scénario: {T: tableau}}}."""
+    ee_p, ee_a = _ee_credentials()
+    if not ee_p:
+        raise RuntimeError("identifiants Earth Engine absents des secrets (EE_PROJECT, EE_SERVICE_ACCOUNT)")
+    rps = [r for r in rps if r in coast.RPS]
+    res = {}
+    for h in horizons:
+        res[h] = {}
+        for sc in ("rcp4p5", "rcp8p5"):
+            r, _ = coast.estimate_depths_ee(base, lat_c, lon_c, rps, sc, "nosub", str(h), projection="50", ee_project=ee_p, ee_account=ee_a)
+            res[h][sc] = {t: pd.to_numeric(r[coast.column_name(t)], errors="coerce").to_numpy(float) for t in rps}
+    return res
 
 
 def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label: str, n: int) -> None:
@@ -6911,25 +6935,124 @@ def _global_section():
         _stretch(st.dataframe, full[summ_cols].describe().T[["count", "mean", "max"]].round(2))
     st.download_button("Télécharger le tableau d'analyse (CSV)", _csv_bytes(full), "catmap_analyse_globale.csv", "text/csv", key="gl_dl")
 
+    st.markdown("**Changement climatique (facultatif)**")
+    _help_line("Méthode du changement climatique", "Chaque horizon ajoute un tracé en pointillés au radar, dans une autre couleur. Scénarios du GIEC AR6 : faible = SSP1-2.6, "
+               "médian = SSP2-4.5, fort = SSP5-8.5 (≈ RCP2.6 / 4.5 / 8.5) ; horizons 2030, 2050, 2080 = périodes 2021-2040, 2041-2060, 2081-2100 (réchauffement mondial, "
+               "AR6 tableau SPM.1).\n\n**Submersion** : profondeurs WRI Aqueduct (RCP4.5, RCP8.5) ; le scénario faible n'existe pas dans Aqueduct : il est interpolé par le "
+               "réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
+               "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur. **Grêle, débordement, RGA, ruissellement** : non modifiés pour l'instant. "
+               "Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n" + cl_.REF_NOTE, wide=True,
+               label_style="font-size:.875rem")
+    c1, c2, c3 = st.columns(3)
+    csc = c1.selectbox("Scénario d'émission", ["(aucun)"] + list(cl_.SCENARIOS), format_func=lambda k: k if k == "(aucun)" else cl_.SCENARIOS[k]["label"], key="gl_scn")
+    hz = c2.multiselect("Horizons", list(cl_.HORIZONS), default=list(cl_.HORIZONS), format_func=lambda h: f"{h} ({cl_.HORIZONS[h]})", key="gl_hz")
+    baseline = float(c3.number_input("Réchauffement déjà présent dans l'historique (°C, vs 1850-1900)", min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base",
+                                     help="Valeur non fournie par CatMap : à renseigner avec une source. 0 = tout le réchauffement AR6 est compté comme à venir (majorant)."))
+    user_f = {}
+    wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
+    if csc != "(aucun)" and wind_keys:
+        wf = st.number_input("Facteur sur la rafale à période de retour fixe (vent, tempête) ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf",
+                             help="Aucune valeur par défaut sourcée : le signe du changement en Europe n'est pas robuste (Severino et al. 2024).")
+        user_f = {k: float(wf) for k in wind_keys}
+    sub_cols = "submersion" in summ["aleas"]
+    if csc != "(aucun)" and hz and sub_cols:
+        if st.button("Lire la submersion future (WRI Aqueduct, Earth Engine)", key="gl_aq"):
+            try:
+                rps_s = sorted(gr_.detect(got["base"])["submersion"]["rps"])
+                with st.spinner("Lecture des profondeurs Aqueduct RCP4.5 et RCP8.5…"):
+                    st.session_state["gl_aq_res"] = {"name": name, "n": len(got["base"]), "hz": tuple(hz), "data": _gl_aqueduct_future(got["base"], lat_c, lon_c, hz, rps_s)}
+            except Exception as e:                                 # noqa: BLE001
+                st.error(f"Submersion future indisponible : {type(e).__name__} : {str(e)[:200]}")
+        aq = st.session_state.get("gl_aq_res")
+        if not (aq and aq["name"] == name and aq["n"] == len(got["base"])):
+            st.caption("Submersion future non lue : la submersion reste à sa valeur actuelle dans les tracés climatiques.")
+    aq = st.session_state.get("gl_aq_res")
+    aq_by_h = aq["data"] if aq and aq["name"] == name and aq["n"] == len(got["base"]) else None
+
     st.markdown("**Radar des niveaux par aléa**")
     r1, r2, r3 = st.columns(3)
     T = int(r1.number_input("Période de retour (ans)", min_value=2, max_value=10000, value=100, step=10, key="gl_rp"))
     tag = r2.radio("Approche", ["A", "B"], horizontal=True, key="gl_tag", format_func=lambda t: "A – aléa" if t == "A" else "B – dommage")
-    name_col = _guess_col(list(got["base"].columns), ("name", "nom", "site", "entreprise"))
-    scope = r3.radio("Portée", ["Moyenne du portefeuille", "Un bâtiment"], key="gl_scope")
+    cols_b = list(got["base"].columns)
+    gi = _guess_col(cols_b, ("name", "nom", "site", "entreprise"))
+    name_col = cols_b[gi - 1] if gi else None
+    ci = _guess_col(cols_b, ("pays", "country"))
+    country_col = cols_b[ci - 1] if ci else None
+    scope = r3.radio("Portée", ["Moyenne du portefeuille", "Un bâtiment", "Bâtiment par bâtiment", "Pays par pays"], key="gl_scope")
     row = None
     if scope == "Un bâtiment":
         row = int(st.number_input("Ligne du bâtiment (à partir de 1)", min_value=1, max_value=len(got["base"]), value=1, key="gl_row")) - 1
     cfg_t = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=(T,), n_classes=n)
     out_t, _ = gr_.analyse(got["base"], cfg_t)
-    vals = gr_.radar_values(out_t, summ["aleas"], T, tag, row)
-    _gl_radar(summ["aleas"], vals, f"Niveau de risque, période de retour {T} ans (approche {tag})", n)
+    fut = {}
+    if csc != "(aucun)" and hz:
+        fut = cl_.analyse_future(got["base"], cfg_t, csc, hz, baseline, user_f, aq_by_h)
+        for h in hz:
+            for note in dict.fromkeys(fut[h][1]):
+                if h == hz[0]:
+                    st.caption(note)
+
+    def traces(mask=None, rw=None):
+        res = []
+        for h in hz if fut else []:
+            o = fut[h][0]
+            v = gr_.radar_values(o, summ["aleas"], T, tag, rw) if mask is None else gr_.radar_values_mask(o, summ["aleas"], T, tag, mask)
+            res.append((f"{h} ({cl_.SCENARIOS[csc]['ssp']})", v, cl_.HORIZON_COLORS[h]))
+        return res
+
+    if scope in ("Moyenne du portefeuille", "Un bâtiment"):
+        vals = gr_.radar_values(out_t, summ["aleas"], T, tag, row)
+        _gl_radar(summ["aleas"], vals, f"Niveau de risque, période de retour {T} ans (approche {tag})", n, traces(None, row), key="gl_radar_main")
+    elif scope == "Bâtiment par bâtiment":
+        lim = min(len(got["base"]), 12)
+        st.caption(f"{lim} premiers bâtiments sur {len(got['base'])} (le tableau CSV contient tous les bâtiments).")
+        gcols = st.columns(3)
+        for i in range(lim):
+            with gcols[i % 3]:
+                nm = str(got["base"][name_col].iloc[i]) if name_col else f"Bâtiment {i + 1}"
+                _gl_radar(summ["aleas"], gr_.radar_values(out_t, summ["aleas"], T, tag, i), nm[:40], n, traces(None, i), key=f"gl_radar_b{i}")
+    else:
+        if not country_col:
+            st.caption("Aucune colonne de pays reconnue (nom contenant « pays » ou « country ») : radar par pays indisponible.")
+        else:
+            ctry = got["base"][country_col].astype(str).fillna("")
+            order = ctry.value_counts().index.tolist()[:12]
+            gcols = st.columns(3)
+            for i, c_ in enumerate(order):
+                mk = (ctry == c_).to_numpy()
+                with gcols[i % 3]:
+                    _gl_radar(summ["aleas"], gr_.radar_values_mask(out_t, summ["aleas"], T, tag, mk), f"{c_} ({int(mk.sum())})", n, traces(mk), key=f"gl_radar_c{i}")
     mean_c, max_c = f"analyse_moyen_RP{T}_niveau_{tag}", f"analyse_max_RP{T}_niveau_{tag}"
     if mean_c in out_t.columns:
         m_ = out_t[mean_c]
         k1, k2 = st.columns(2)
         _kpi(k1, "Niveau moyen (portefeuille)" if row is None else "Niveau moyen (bâtiment)", f"{float(m_.mean() if row is None else m_.iloc[row]):.2f} / {n - 1}")
         _kpi(k2, "Niveau max (portefeuille)" if row is None else "Niveau max (bâtiment)", f"{float(out_t[max_c].mean() if row is None else out_t[max_c].iloc[row]):.2f} / {n - 1}")
+    if fut:
+        st.markdown("**Évolution du niveau de risque par période de retour**")
+        tag_e = tag
+        grid_e = sorted(cfg.rps)
+        cfg_e = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=tuple(grid_e), n_classes=n)
+        base_e, _ = gr_.analyse(got["base"], cfg_e)
+        fut_e = cl_.analyse_future(got["base"], cfg_e, csc, hz, baseline, user_f, aq_by_h)
+        rows_e = []
+        for t_ in grid_e:
+            c_ = f"analyse_moyen_RP{t_}_niveau_{tag_e}"
+            rec = {"Période de retour": t_, "Aujourd'hui": round(float(base_e[c_].mean()), 2) if c_ in base_e else np.nan}
+            for h in hz:
+                o = fut_e[h][0]
+                rec[f"{h}"] = round(float(o[c_].mean()), 2) if c_ in o else np.nan
+            rows_e.append(rec)
+        evo = pd.DataFrame(rows_e)
+        _stretch(st.dataframe, evo, hide_index=True)
+        import plotly.graph_objects as go
+        fg = go.Figure()
+        fg.add_trace(go.Scatter(x=evo["Période de retour"], y=evo["Aujourd'hui"], name="Aujourd'hui", mode="lines+markers", line=dict(color="#546e7a")))
+        for h in hz:
+            fg.add_trace(go.Scatter(x=evo["Période de retour"], y=evo[f"{h}"], name=f"{h}", mode="lines+markers", line=dict(color=cl_.HORIZON_COLORS[h], dash="dash")))
+        fg.update_layout(xaxis=dict(type="log", title="Période de retour (ans)"), yaxis=dict(title=f"Niveau moyen du portefeuille (0 à {n - 1})", range=[0, n - 1]),
+                         margin=dict(t=30, b=30), title=f"Niveau moyen par période de retour, scénario {cl_.SCENARIOS[csc]['ssp']}")
+        _stretch(st.plotly_chart, fg, key="gl_evo")
 
     st.markdown("**Carte**")
     m1, m2 = st.columns(2)
