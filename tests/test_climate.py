@@ -64,3 +64,17 @@ def test_river_delta_in_future_frame():
     assert any("Aqueduct" in n for n in notes)
     none, notes0 = cl.future_frame(df, "fort", 2050)
     assert np.allclose(none["debordement_RP100_raw"], df["debordement_RP100_raw"]) and any("non lus" in n for n in notes0)
+
+
+def test_tropical_cyclone_factor():
+    df = pd.DataFrame({"lat": [10.0, -20.0, 48.0], "vent_RP100_gust": [40.0, 40.0, 40.0]})
+    tc = {"lat_col": "lat", "band": (5.0, 30.0), "case": "central"}
+    f, notes = cl.future_frame(df, "fort", 2080, tc=tc)
+    m = 1 + 0.025 * 4.4
+    assert np.allclose(f["vent_RP100_gust"], [40 * m, 40 * m, 40.0]) and "Knutson" in notes[0]
+    low, _ = cl.future_frame(df, "fort", 2080, tc={**tc, "case": "bas"})
+    assert low["vent_RP100_gust"][0] < f["vent_RP100_gust"][0]
+    usr, _ = cl.future_frame(df, "fort", 2080, user={"vent": 1.0}, tc=tc)           # le facteur saisi l'emporte
+    assert np.allclose(usr["vent_RP100_gust"], 40.0)
+    zero, _ = cl.future_frame(df, "faible", 2030, baseline=1.5, tc=tc)
+    assert np.allclose(zero["vent_RP100_gust"], 40.0)
