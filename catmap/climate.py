@@ -99,14 +99,15 @@ def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Op
     if key == "submersion":
         return None, "Submersion : non modifiée (profondeurs Aqueduct futures non lues : bouton « Lire la submersion future »)."
     if key == "debordement":
-        return None, "Débordement : non modifié pour l'instant (delta WRI Aqueduct fluvial à venir)."
+        return None, "Débordement : non modifié (écarts fluviaux Aqueduct futurs non lus : bouton « Lire les écarts futurs »)."
     return None, f"{key} : non modifié."
 
 
 def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None,
-                 submersion: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
+                 submersion: Optional[dict] = None, river: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
     """Copie de ``df`` dont les colonnes d'intensité par période de retour sont remplacées par leur valeur future. ``submersion`` : dictionnaire
-    ``{"hist": {T: array}, "rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée."""
+    ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée. ``river`` : écarts fluviaux
+    Aqueduct (futur − historique, en m) ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}``, ajoutés à la hauteur de débordement et bornés à 0 ; sinon non modifié."""
     out = df.copy()
     notes: list = []
     det = gr.detect(df)
@@ -123,6 +124,17 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
                     out[c] = interp_by_warming(hist, submersion["rcp4p5"][t], submersion["rcp8p5"][t], d_t, d_mid, d_high)
             notes.append("Submersion : profondeurs WRI Aqueduct" + (" (scénario faible interpolé par le réchauffement)." if scn == "faible" else "."))
             continue
+        if k == "debordement" and river:
+            d_mid = delta_warming("median", horizon, baseline)
+            d_high = delta_warming("fort", horizon, baseline)
+            for t, c in d["rps"].items():
+                if t in river.get("rcp4p5", {}) and t in river.get("rcp8p5", {}):
+                    cur = pd.to_numeric(df[c], errors="coerce").to_numpy(float)
+                    zero = np.zeros(len(df))
+                    delta = interp_by_warming(zero, river["rcp4p5"][t], river["rcp8p5"][t], d_t, d_mid, d_high)
+                    out[c] = np.maximum(0.0, cur + delta)
+            notes.append("Débordement : hauteur + écart fluvial WRI Aqueduct (futur − historique, médiane de 4 modèles, 1 km)" + (" ; scénario faible interpolé par le réchauffement." if scn == "faible" else "."))
+            continue
         m, note = multiplier(k, scn, horizon, baseline, user)
         notes.append(note)
         if m is not None and m != 1.0:
@@ -132,11 +144,11 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
 
 
 def analyse_future(df: pd.DataFrame, cfg: "gr.Config", scn: str, horizons, baseline: float = 0.0, user: Optional[dict] = None,
-                   submersion_by_h: Optional[dict] = None) -> dict:
+                   submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None) -> dict:
     """{horizon: (table d'analyse, notes)} pour un scénario."""
     res = {}
     for h in horizons:
-        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h))
+        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h))
         out, _ = gr.analyse(fut, cfg)
         res[h] = (out, notes)
     return res
