@@ -52,3 +52,15 @@ def test_radar_values_mask():
     out, _ = gr.analyse(df, gr.Config(rps=(100,)))
     v = gr.radar_values_mask(out, ["vent"], 100, "A", [False, True, True])
     assert v["vent"] > gr.radar_values_mask(out, ["vent"], 100, "A", [True, False, False])["vent"]
+
+
+def test_river_delta_in_future_frame():
+    df = pd.DataFrame({"debordement_RP100_raw": [0.0, 0.5, 1.0]})
+    river = {"rcp4p5": {100: np.array([0.0, 0.2, -2.0])}, "rcp8p5": {100: np.array([0.0, 0.6, -2.0])}}
+    med, notes = cl.future_frame(df, "median", 2050, river=river)
+    assert np.allclose(med["debordement_RP100_raw"], [0.0, 0.7, 0.0])          # 1,0 − 2,0 borné à 0
+    fort, _ = cl.future_frame(df, "fort", 2050, river=river)
+    assert fort["debordement_RP100_raw"][1] > med["debordement_RP100_raw"][1]
+    assert any("Aqueduct" in n for n in notes)
+    none, notes0 = cl.future_frame(df, "fort", 2050)
+    assert np.allclose(none["debordement_RP100_raw"], df["debordement_RP100_raw"]) and any("non lus" in n for n in notes0)
