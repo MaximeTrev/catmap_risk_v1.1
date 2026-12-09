@@ -104,6 +104,19 @@ REFS = {
     "worldcover": ["Zanaga, D., et al. (2022). *ESA WorldCover 10 m 2021 v200*. doi:10.5281/zenodo.7254221 (CC BY 4.0)."],
     "gcn250": ["Jaafar, H. H., Ahmad, F. A., & El Beyrouthy, N. (2019). GCN250, new global gridded curve numbers for hydrologic modeling and design. "
                "*Scientific Data*, 6, 145 (numéros de courbe SCS à 250 m ; licence CC BY 4.0)."],
+    "ar6_spm": ["IPCC (2021). *Climate Change 2021: The Physical Science Basis. Contribution of Working Group I to the Sixth Assessment Report*, Summary for "
+                "Policymakers (SPM). Cambridge University Press. Tableau SPM.1 (réchauffement mondial 2021-2040, 2041-2060, 2081-2100 par rapport à 1850-1900, "
+                "scénarios SSP1-2.6, SSP2-4.5, SSP5-8.5) ; B.2.4 (précipitations quotidiennes extrêmes : environ +7 % par °C de réchauffement, confiance élevée). "
+                "Les équivalences SSP ≈ RCP ne sont qu'approximatives."],
+    "aqueduct_flood": ["WRI. *Aqueduct Floods* v2 (cartes de profondeur d'inondation fluviale et côtière, 1 km, historique, RCP4.5 et RCP8.5, horizons 2030, 2050, 2080 ; "
+                       "percentiles 5, 50 et 95 de l'élévation du niveau de la mer ; option subsidence). Collection Earth Engine `WRI/Aqueduct_Flood_Hazard_Maps/V2`. "
+                       "Pas de scénario RCP2.6 : le scénario faible de CatMap est une interpolation par le réchauffement (hypothèse CatMap)."],
+    "severino_wind": ["Severino, L., et al. (2024). *Natural Hazards and Earth System Sciences*, 24, 1555–1578 (dommages des tempêtes hivernales européennes, 30 modèles CMIP6, "
+                      "CLIMADA, 2070-2100 contre 1980-2010) : le sens du changement varie selon les régions et la dispersion entre modèles domine ; "
+                      "ce sont des changements de dommages, pas de vitesse de vent."],
+    "knutson_tc": ["Knutson, T., et al. (2020). Tropical cyclones and climate change assessment, Part II: Projected response to anthropogenic warming. *Bulletin of the "
+                   "American Meteorological Society*, 101(3) (à +2 °C : part des cyclones de catégories 4-5 en hausse, vent maximal en hausse d'environ 5 %, "
+                   "précipitations en hausse d'environ 14 % ; fréquence incertaine). Résumé consulté, article complet non consulté."],
     "gee": ["Gorelick, N., et al. (2017). Google Earth Engine: planetary-scale geospatial analysis for everyone. *Remote Sensing of Environment*, "
             "202, 18-27."],
     "scscn": ["USDA-NRCS. *National Engineering Handbook, Part 630 Hydrology*, chapitre 10 (Estimation of direct runoff from storm rainfall : méthode du "
