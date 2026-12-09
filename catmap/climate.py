@@ -37,6 +37,9 @@ WARMING_RANGE = {("faible", 2030): (1.2, 1.8), ("faible", 2050): (1.3, 2.2), ("f
                  ("median", 2030): (1.2, 1.8), ("median", 2050): (1.6, 2.5), ("median", 2080): (2.1, 3.5),
                  ("fort", 2030): (1.3, 1.9), ("fort", 2050): (1.9, 3.0), ("fort", 2080): (3.3, 5.7)}
 RAIN_PER_DEG = 0.07
+# Cyclones tropicaux, Knutson et al. (2020, BAMS 101(3), résumé lu) : à +2 °C, vent maximal sur la durée de vie +5 % (fourchette 1 à 10 %). Passage à un coefficient
+# par °C : hypothèse de linéarité de CatMap (non issue de l'article). Zone concernée : bande de latitude choisie par l'utilisateur (hypothèse, non sourcée).
+TC_WIND_PER_DEG = {"central": 0.025, "bas": 0.005, "haut": 0.05}
 AQUEDUCT = {"median": "rcp4p5", "fort": "rcp8p5"}          # scénarios directement disponibles dans WRI Aqueduct
 
 REF_NOTE = ("Réchauffement : GIEC AR6 GTI, résumé pour décideurs, tableau SPM.1. Précipitations extrêmes : +7 % par °C (AR6 SPM B.2.4, confiance élevée). "
@@ -83,6 +86,11 @@ def interp_by_warming(hist, mid, high, d_t: float, d_mid: float, d_high: float):
     return a + (b - a) * min(1.0, (d_t - d_mid) / (d_high - d_mid))
 
 
+def tc_multiplier(d_t: float, case: str = "central") -> float:
+    """Facteur sur le vent des cyclones tropicaux : 1 + coefficient par °C × réchauffement additionnel (cas central, bas ou haut)."""
+    return 1.0 + TC_WIND_PER_DEG[case] * float(d_t)
+
+
 def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None) -> tuple[Optional[float], str]:
     """(facteur multiplicatif sur l'intensité à période de retour fixe, note). ``None`` = aléa non modifié."""
     d_t = delta_warming(scn, horizon, baseline)
@@ -104,7 +112,7 @@ def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Op
 
 
 def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None,
-                 submersion: Optional[dict] = None, river: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
+                 submersion: Optional[dict] = None, river: Optional[dict] = None, tc: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
     """Copie de ``df`` dont les colonnes d'intensité par période de retour sont remplacées par leur valeur future. ``submersion`` : dictionnaire
     ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée. ``river`` : écarts fluviaux
     Aqueduct (futur − historique, en m) ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}``, ajoutés à la hauteur de débordement et bornés à 0 ; sinon non modifié."""
@@ -135,6 +143,16 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
                     out[c] = np.maximum(0.0, cur + delta)
             notes.append("Débordement : hauteur + écart fluvial WRI Aqueduct (futur − historique, médiane de 4 modèles, 1 km)" + (" ; scénario faible interpolé par le réchauffement." if scn == "faible" else "."))
             continue
+        if k in ("vent", "tempete") and tc and not (user and user.get(k) is not None):
+            lat = pd.to_numeric(df[tc["lat_col"]], errors="coerce").to_numpy(float)
+            lo, hi = tc.get("band", (5.0, 30.0))
+            inside = np.isfinite(lat) & (np.abs(lat) >= lo) & (np.abs(lat) <= hi)
+            m_tc = tc_multiplier(d_t, tc.get("case", "central"))
+            for c in d["rps"].values():
+                out[c] = pd.to_numeric(df[c], errors="coerce").to_numpy(float) * np.where(inside, m_tc, 1.0)
+            notes.append(f"{gr.HAZARDS[k].label} : ×{m_tc:.3f} dans la bande de latitude {lo:g}°–{hi:g}° (cyclones tropicaux, Knutson et al. 2020, cas {tc.get('case', 'central')}), "
+                         f"inchangé ailleurs ({int(inside.sum())} point(s) concerné(s)).")
+            continue
         m, note = multiplier(k, scn, horizon, baseline, user)
         notes.append(note)
         if m is not None and m != 1.0:
@@ -144,11 +162,11 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
 
 
 def analyse_future(df: pd.DataFrame, cfg: "gr.Config", scn: str, horizons, baseline: float = 0.0, user: Optional[dict] = None,
-                   submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None) -> dict:
+                   submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None, tc: Optional[dict] = None) -> dict:
     """{horizon: (table d'analyse, notes)} pour un scénario."""
     res = {}
     for h in horizons:
-        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h))
+        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h), tc)
         out, _ = gr.analyse(fut, cfg)
         res[h] = (out, notes)
     return res
