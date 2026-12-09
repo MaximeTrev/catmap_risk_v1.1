@@ -254,3 +254,31 @@ class TestEarthEngine(unittest.TestCase):
         self.assertTrue(all(r["résultat"] == "OK" for r in rows))
         self.assertEqual(ch.diagnose_ee("proj", None)[0]["résultat"], "ÉCHEC")
         self.assertNotIn("PRIVATE KEY", str(rows))                             # la clé n'apparaît jamais dans le diagnostic
+
+
+class TestRiverDelta(unittest.TestCase):
+    ROWS = ([{"floodtype": "inunriver", "climatescenario": "historical", "year": "1980", "returnperiod": 100, "model": m, "img_id": f"h_{m}"}
+             for m in ("000000000WATCH", "00000NorESM1-M", "0000GFDL_ESM2M", "0000HadGEM2-ES", "00IPSL-CM5A-LR")]
+            + [{"floodtype": "inunriver", "climatescenario": "rcp8p5", "year": "2050", "returnperiod": 100, "model": m, "img_id": f"f_{m}"}
+               for m in ("00000NorESM1-M", "0000GFDL_ESM2M", "0000HadGEM2-ES", "00IPSL-CM5A-LR")])
+
+    def test_pick(self):
+        r = ch.pick_river_image(self.ROWS, "rcp8p5", "2050", 100, "gfdl")
+        self.assertEqual(r["img_id"], "f_0000GFDL_ESM2M")
+        self.assertIsNone(ch.pick_river_image(self.ROWS, "rcp4p5", "2050", 100, "gfdl"))
+        self.assertEqual(ch.pick_river_image(self.ROWS, "historical", "hist", 100, "watch")["img_id"], "h_000000000WATCH")
+
+    def test_median_and_estimate(self):
+        import numpy as np
+        import pandas as pd
+        from unittest import mock
+        self.assertEqual(list(ch.median_delta([[1.0, np.nan], [3.0, 2.0], [2.0, 4.0]])), [2.0, 3.0])
+
+        def fake_sample(keys, lon, lat, tick=None, radius_km=0.0):
+            return {k: [1.0 if i.startswith("f_") else 0.4 for _ in lon] for k, i in keys.items()}
+        df = pd.DataFrame({"lat": [45.0, 46.0], "long": [1.0, 2.0]})
+        with mock.patch.object(ch, "init_ee"), mock.patch.object(ch, "list_ee_river_images", return_value=self.ROWS), \
+                mock.patch.object(ch, "sample_ee", side_effect=fake_sample):
+            out, summ = ch.estimate_river_delta_ee(df, "lat", "long", [100], "rcp8p5", "2050")
+        self.assertTrue(np.allclose(out[100], [0.6, 0.6]))
+        self.assertEqual(summ["modeles_par_periode"][100], 4)
