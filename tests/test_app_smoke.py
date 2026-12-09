@@ -75,7 +75,7 @@ def make_fakes(script):
     st.expander = lambda *a, **k: Container(st)
     st.sidebar = Container(st)
     for n in ("title", "subheader", "caption", "markdown", "info", "warning", "error", "success", "divider",
-              "dataframe", "plotly_chart", "set_page_config", "image", "metric"):
+              "dataframe", "plotly_chart", "set_page_config", "image", "metric", "code"):
         setattr(st, n, rec(n))
     st.column_config = M()
     plotly = types.ModuleType("plotly"); px = types.ModuleType("plotly.express"); px.pie = M(); plotly.express = px
@@ -870,6 +870,15 @@ class TestAppSmoke(unittest.TestCase):
         app2._global_section()
         self.assertFalse([c for c in st2.calls if c[0] == "error"], st2.calls)
         self.assertTrue([c for c in st2.calls if c[0] == "plotly_chart"])
+
+    def test_gust_zone_view_shows_rate_and_gate(self):
+        app, st = self.load({})
+        fake = {"running": True, "done": 10, "total": 100, "skipped": 2, "errors": 1, "workers": 4, "lines": ["x"], "rate_min": 3.2, "rate_avg_min": 2.9,
+                "eta_s": 7200.0, "gate": {"limit": 3, "ceiling": 4, "in_flight": 3, "table": [{"simultanees": 3, "fichiers": 8, "minutes": 2.5, "fichiers_par_min": 3.2}], "events": []}}
+        with mock.patch.object(app.gzn, "state", return_value=fake):
+            app._gust_zone_view()
+        self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
+        self.assertTrue([c for c in st.calls if c[0] == "metric"])
 
     def test_grele_tab_between_seisme_and_georisques(self):
         app, st = self.load({})
