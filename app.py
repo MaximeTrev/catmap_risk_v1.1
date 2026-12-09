@@ -6941,7 +6941,7 @@ def _global_section():
                "AR6 tableau SPM.1).\n\n**Submersion** : profondeurs WRI Aqueduct (RCP4.5, RCP8.5) ; le scénario faible n'existe pas dans Aqueduct : il est interpolé par le "
                "réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
                "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur. **Grêle, débordement, RGA, ruissellement** : non modifiés pour l'instant. "
-               "Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n" + cl_.REF_NOTE, wide=True,
+               "Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n" + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "knutson_tc", "gee"), wide=True,
                label_style="font-size:.875rem")
     c1, c2, c3 = st.columns(3)
     csc = c1.selectbox("Scénario d'émission", ["(aucun)"] + list(cl_.SCENARIOS), format_func=lambda k: k if k == "(aucun)" else cl_.SCENARIOS[k]["label"], key="gl_scn")
