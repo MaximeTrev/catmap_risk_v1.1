@@ -96,6 +96,8 @@ def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Op
         return None, "Grêle : non modifiée (pas de facteur mondial)."
     if key in ("rga", "ruissellement"):
         return None, f"{gr.HAZARDS[key].label} : non modifié (classe fixe)."
+    if key == "submersion":
+        return None, "Submersion : non modifiée (profondeurs Aqueduct futures non lues : bouton « Lire la submersion future »)."
     if key == "debordement":
         return None, "Débordement : non modifié pour l'instant (delta WRI Aqueduct fluvial à venir)."
     return None, f"{key} : non modifié."
