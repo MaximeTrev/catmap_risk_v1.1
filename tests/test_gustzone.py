@@ -70,6 +70,48 @@ class T(unittest.TestCase):
             r2 = gz.run([(1.0, 1.0)], None, gc.Cache(MemStore()), sleep=lambda s: None, max_retries=2)
         self.assertEqual(r2["restantes"], 1)
 
+    def test_parallel_run_with_gate_learns_limit(self):
+        import threading
+        from catmap import jobs
+        store = MemStore()
+        cache = gc.Cache(store)
+        cells = [(40.0 + i * 0.25, 2.25) for i in range(12)]
+        lock = threading.Lock()
+        live = {"n": 0, "max": 0}
+
+        def ens(cs, y0, y1, client, budget_s=0):
+            with lock:
+                live["n"] += 1
+                live["max"] = max(live["max"], live["n"])
+                over = live["n"] > 2                                # la « file » du faux CDS n'accepte que 2 requêtes simultanées
+            import time as _t
+            _t.sleep(0.02)
+            with lock:
+                live["n"] -= 1
+            if over:
+                return {"done": [], "pending": [cs[0]], "errors": {}, "queue_full": True}
+            return {"done": [cs[0]], "pending": [], "errors": {}, "queue_full": False}
+        gate = jobs.Gate(limit=4, ceiling=4, probe_after=1000)
+        with mock.patch.object(wind, "ensure_cells", ens), mock.patch.object(wind, "load_daily", return_value=daily()):
+            r = gz.run(cells, None, cache, step=50, sleep=lambda s: None, workers=4, gate=gate, retry_wait_s=0)
+        self.assertEqual(r["calculees"], 12)
+        self.assertLessEqual(gate.limit, 3)                          # le plafond a été réduit après une file pleine
+        self.assertFalse(cache.dirty)
+
+    def test_time_based_save(self):
+        store = MemStore()
+        cache = gc.Cache(store)
+        flushes = []
+        orig = cache.flush
+        cache.flush = lambda: (flushes.append(1), orig())[1]
+        cells = [(40.0 + i * 0.25, 2.25) for i in range(5)]
+
+        def ens(cs, y0, y1, client, budget_s=0):
+            return {"done": [cs[0]], "pending": [], "errors": {}, "queue_full": False}
+        with mock.patch.object(wind, "ensure_cells", ens), mock.patch.object(wind, "load_daily", return_value=daily()):
+            gz.run(cells, None, cache, step=0, sleep=lambda s: None, save_every_s=1e-9)
+        self.assertGreaterEqual(len(flushes), 5)                     # un enregistrement par maille (délai nul) + final
+
     def test_error_counted_and_continue(self):
         cache = gc.Cache(MemStore())
         res = [{"done": [], "pending": [], "errors": {(1.0, 1.0): "HTTP 500"}, "queue_full": False},
