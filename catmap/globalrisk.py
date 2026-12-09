@@ -283,3 +283,13 @@ def radar_values(out: pd.DataFrame, keys: list, T: int, tag: str, row: Optional[
 def table_curve(x, ratio):
     """Courbe saisie par l'utilisateur (abscisses croissantes, taux 0 à 1)."""
     return dmg.Curve(x, ratio, "Table saisie")
+
+
+def radar_values_mask(out: pd.DataFrame, keys: list, T: int, tag: str, mask) -> dict:
+    """Niveau moyen par aléa sur un sous-ensemble de bâtiments (masque booléen) : un pays, un groupe."""
+    m = np.asarray(mask, dtype=bool)
+    res = {}
+    for k in keys:
+        c = f"analyse_{k}_RP{T}_niveau_{tag}"
+        res[k] = float(out[c][m].mean(skipna=True)) if c in out.columns and m.any() else float("nan")
+    return res
