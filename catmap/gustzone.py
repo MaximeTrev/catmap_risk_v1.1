@@ -15,6 +15,7 @@ from typing import Optional
 import numpy as np
 
 from . import eventgust as eg
+from . import jobs
 from . import wind
 
 STEP = 0.25
@@ -95,14 +96,21 @@ def land_cells(ee, per, on_band=None) -> list:
 
 _LOCK = threading.Lock()
 _STOP = threading.Event()
-_JOB: dict = {"running": False, "lines": [], "total": 0, "done": 0, "skipped": 0, "errors": 0, "started": None}
+_METER = jobs.RateMeter()
+_JOB: dict = {"running": False, "lines": [], "total": 0, "done": 0, "skipped": 0, "errors": 0, "started": None, "workers": 1}
 
 
 def state() -> dict:
     with _LOCK:
         d = dict(_JOB)
         d["lines"] = list(_JOB["lines"])
-        return d
+    d["rate_min"] = round(_METER.per_min(), 2)                       # fichiers (mailles calculées) par minute, fenêtre de 5 min
+    d["rate_avg_min"] = round(_METER.avg_per_min(), 2)
+    rem = max(0, d["total"] - d["done"])
+    eta = _METER.eta_s(rem) if d["running"] else None
+    d["eta_s"] = eta
+    d["gate"] = jobs.CDS_GATE.snapshot()
+    return d
 
 
 def stop() -> None:
@@ -114,71 +122,130 @@ def _log(t: str) -> None:
         _JOB["lines"].append(f"[{time.strftime('%H:%M:%S')}] {t}")
 
 
-def run(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_total_s: float = 24 * 3600.0, max_retries: int = 20, sleep=None) -> dict:
-    """Boucle de calcul séquentielle, reprenable. Renvoie le décompte {calculees, sautees, echecs, restantes}."""
+def _do_cell(c, client, cache, ylast: int, t0: float, max_total_s: float, retry_wait_s: float, max_retries: int, nap, gate) -> str:
+    """Traite une maille. Renvoie « sautee », « calculee », « echec » ou « abandon » (arrêt demandé, délai dépassé ou trop de tentatives)."""
+    if cache.lookup(c) is not None:
+        return "sautee"
+    tries = 0
+    while True:
+        if _STOP.is_set() or time.time() - t0 > max_total_s:
+            return "abandon"
+        if gate is not None and not gate.acquire(_STOP):
+            return "abandon"
+        t_req = time.time()
+        try:
+            try:
+                got = wind.ensure_cells([c], eg.Y0, ylast, client, budget_s=300.0)
+            except Exception as e:                                   # noqa: BLE001
+                got = {"done": [], "pending": [], "errors": {c: f"{type(e).__name__}: {str(e)[:100]}"}, "queue_full": False}
+            if gate is not None and got.get("queue_full"):
+                gate.queue_full()
+        finally:
+            if gate is not None:
+                gate.release()
+        if got["done"]:
+            if gate is not None:
+                gate.success()
+            p = wind.cell_path(c, eg.Y0, ylast)
+            par = eg.fit_cell(wind.load_daily(p))
+            p.unlink(missing_ok=True)
+            if par is not None:
+                cache.put(c, *par)
+                _METER.add()
+                return "calculee"
+            _log(f"Maille {c[0]:+.2f};{c[1]:+.2f} : moins de 30 années exploitables, ignorée.")
+            return "echec"
+        if got["errors"]:
+            _log(f"Maille {c[0]:+.2f};{c[1]:+.2f} : échec : {str(got['errors'][c])[:140]}")
+            return "echec"
+        tries += 1                                                   # file Copernicus pleine : on attend puis on réessaie la même maille
+        if tries > max_retries:
+            _log("Trop de tentatives sans succès : arrêt (relancez plus tard).")
+            return "abandon"
+        _log(f"File Copernicus saturée : nouvelle tentative dans {int(retry_wait_s)} s ({tries}/{max_retries})"
+             + (f" ; plafond de requêtes simultanées ramené à {gate.limit}." if gate is not None else "."))
+        nap(retry_wait_s)
+
+
+def run(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_total_s: float = 24 * 3600.0, max_retries: int = 20, sleep=None,
+        workers: int = 1, save_every_s: float = 0.0, gate=None) -> dict:
+    """Boucle de calcul reprenable. ``workers`` = 1 : séquentielle (comportement historique). ``workers`` > 1 : plusieurs mailles en parallèle, sous le contrôle de la porte
+    partagée ``gate`` (plafond de requêtes simultanées appris). Enregistrement du cache à chaque palier de ``step`` % des mailles et, si ``save_every_s`` > 0, au moins toutes les
+    ``save_every_s`` secondes. Renvoie le décompte {calculees, sautees, echecs, restantes}."""
     nap = sleep or (lambda s: _STOP.wait(s))
     ylast = time.localtime().tm_year - 1
     t0 = time.time()
     n = len(cells)
-    comp = skip = err = 0
-    next_mark = step if step and step > 0 else 101
-    for i, c in enumerate(cells):
-        if _STOP.is_set() or time.time() - t0 > max_total_s:
-            break
-        if cache.lookup(c) is not None:
-            skip += 1
-        else:
-            tries = 0
-            while True:
-                try:
-                    got = wind.ensure_cells([c], eg.Y0, ylast, client, budget_s=300.0)
-                except Exception as e:                                   # noqa: BLE001
-                    got = {"done": [], "pending": [], "errors": {c: f"{type(e).__name__}: {str(e)[:100]}"}, "queue_full": False}
-                if got["done"]:
-                    p = wind.cell_path(c, eg.Y0, ylast)
-                    par = eg.fit_cell(wind.load_daily(p))
-                    p.unlink(missing_ok=True)
-                    if par is not None:
-                        cache.put(c, *par)
-                        comp += 1
-                    else:
-                        err += 1
-                        _log(f"Maille {c[0]:+.2f};{c[1]:+.2f} : moins de 30 années exploitables, ignorée.")
-                    break
-                if got["errors"]:
-                    err += 1
-                    _log(f"Maille {c[0]:+.2f};{c[1]:+.2f} : échec : {str(got['errors'][c])[:140]}")
-                    break
-                tries += 1                                               # file Copernicus pleine : on attend puis on réessaie la même maille
-                if tries > max_retries or _STOP.is_set() or time.time() - t0 > max_total_s:
-                    break
-                _log(f"File Copernicus saturée : nouvelle tentative dans {int(retry_wait_s)} s ({tries}/{max_retries}).")
-                nap(retry_wait_s)
-            if tries > max_retries:
-                _log("Trop de tentatives sans succès : arrêt (relancez plus tard).")
-                break
-        pct = 100.0 * (i + 1) / max(1, n)
-        if pct >= next_mark:
+    cnt = {"calculee": 0, "sautee": 0, "echec": 0, "abandon": 0}
+    mark = {"next": step if step and step > 0 else 101, "t": time.time(), "seen": 0}
+    lk = threading.Lock()
+    _METER.start()
+
+    def after(status: str) -> None:
+        with lk:
+            cnt[status] += 1
+            mark["seen"] += 1
+            pct = 100.0 * mark["seen"] / max(1, n)
+            due = pct >= mark["next"] or (save_every_s and time.time() - mark["t"] >= save_every_s)
+            if due:
+                while mark["next"] <= pct:
+                    mark["next"] += step
+                mark["t"] = time.time()
+        if due:
             cache.flush()
-            while next_mark <= pct:
-                next_mark += step
         with _LOCK:
-            _JOB.update(done=i + 1, skipped=skip, errors=err)
+            _JOB.update(done=mark["seen"], skipped=cnt["sautee"], errors=cnt["echec"])
+
+    w = max(1, int(workers))
+    if w == 1 and gate is None:
+        for c in cells:
+            st_ = _do_cell(c, client, cache, ylast, t0, max_total_s, retry_wait_s, max_retries, nap, None)
+            if st_ == "abandon":
+                break
+            after(st_)
+    else:
+        import queue
+        qq: "queue.Queue" = queue.Queue()
+        for c in cells:
+            qq.put(c)
+        halt = threading.Event()
+
+        def worker() -> None:
+            while not halt.is_set():
+                try:
+                    c = qq.get_nowait()
+                except queue.Empty:
+                    return
+                st_ = _do_cell(c, client, cache, ylast, t0, max_total_s, retry_wait_s, max_retries, nap, gate)
+                if st_ == "abandon":
+                    halt.set()
+                    return
+                after(st_)
+        ths = [threading.Thread(target=worker, daemon=True) for _ in range(w)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
     cache.flush()
-    return {"calculees": comp, "sautees": skip, "echecs": err, "restantes": max(0, n - comp - skip - err)}
+    return {"calculees": cnt["calculee"], "sautees": cnt["sautee"], "echecs": cnt["echec"], "restantes": max(0, n - cnt["calculee"] - cnt["sautee"] - cnt["echec"])}
 
 
-def start(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_total_s: float = 24 * 3600.0) -> bool:
+def start(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_total_s: float = 24 * 3600.0, workers: int = 1, save_every_s: float = 0.0) -> bool:
     with _LOCK:
         if _JOB["running"]:
             return False
-        _JOB.update(running=True, lines=[], total=len(cells), done=0, skipped=0, errors=0, started=time.time())
+        _JOB.update(running=True, lines=[], total=len(cells), done=0, skipped=0, errors=0, started=time.time(), workers=int(workers))
     _STOP.clear()
+    gate = None
+    if int(workers) > 1:
+        jobs.CDS_GATE.configure(int(workers), reset=True)
+        gate = jobs.CDS_GATE
 
     def work() -> None:
         try:
-            _log(f"Démarrage : {len(cells)} mailles.")
-            r = run(cells, client, cache, step, retry_wait_s, max_total_s)
+            _log(f"Démarrage : {len(cells)} mailles, {int(workers)} requête(s) simultanée(s) demandée(s)"
+                 + (f", enregistrement au moins toutes les {int(save_every_s / 60)} min." if save_every_s else "."))
+            r = run(cells, client, cache, step, retry_wait_s, max_total_s, workers=int(workers), save_every_s=float(save_every_s), gate=gate)
             _log(f"Terminé : {r['calculees']} calculées, {r['sautees']} déjà en cache, {r['echecs']} en échec, {r['restantes']} restantes."
                  + (f" Dernière erreur d'enregistrement : {cache.last_error}" if cache.last_error else ""))
         except Exception as e:                                           # noqa: BLE001
