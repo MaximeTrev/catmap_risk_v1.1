@@ -69,6 +69,25 @@ class Gate:
         self.time_at: dict = {}                                   # {niveau: secondes passées à ce niveau}
         self.done_at: dict = {}                                   # {niveau: requêtes réussies à ce niveau}
         self._mark = clock()
+        self.demands: dict = {}                                   # {nom de tâche: requêtes simultanées demandées}
+
+    def register(self, name: str, workers: int) -> None:
+        """Une tâche annonce son parallélisme : le plafond devient la SOMME des demandes des tâches actives (deux tâches à 3 → 6 au maximum)."""
+        with self.cond:
+            self._account()
+            self.demands[name] = max(1, int(workers))
+            new = max(1, sum(self.demands.values()))
+            self.limit = max(1, min(new, self.limit + (new - self.ceiling)))
+            self.ceiling = new
+            self.cond.notify_all()
+
+    def unregister(self, name: str) -> None:
+        with self.cond:
+            self._account()
+            self.demands.pop(name, None)
+            self.ceiling = max(1, sum(self.demands.values()))
+            self.limit = max(1, min(self.limit, self.ceiling))
+            self.cond.notify_all()
 
     def _account(self) -> None:
         now = self.clock()
