@@ -43,6 +43,13 @@ EUROPE_BOX = (30.0, -30.0, 75.0, 45.0)               # sud, ouest, nord, est
 STEP_DEG = 1.0
 MIN_MODELS = sv.MIN_MODELS
 REQUEST_VARIANTS = ({"data_format": "netcdf"}, {"format": "netcdf"}, {})
+_LICENCE = re.compile(r"licen[cs]es?\s+not\s+accepted|required licen[cs]es", re.I)
+
+
+class LicenceError(Exception):
+    """Licence du jeu de données non acceptée sur le compte CDS : inutile de poursuivre."""
+
+
 _BAD_REQUEST = re.compile(r"valid combination|invalid|unknown|not a valid|incorrect|bad request|unexpected", re.I)
 
 
@@ -277,6 +284,8 @@ def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retr
             return data
         except wind.WindError as e:
             msg = str(e)
+            if _LICENCE.search(msg):
+                raise LicenceError(msg) from e
             if wind._QUEUE_FULL.search(msg):
                 if gate is not None:
                     gate.queue_full()
@@ -377,6 +386,11 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
                 return
             try:
                 do(t)
+            except LicenceError:
+                job.log("Licence du jeu de données CMIP6 non acceptée sur votre compte Copernicus : ouvrez la page du jeu « CMIP6 climate projections » sur cds.climate.copernicus.eu "
+                        "(onglet Download), acceptez les conditions d'utilisation en bas de la page, puis relancez. Calcul arrêté (aucune autre requête envoyée).")
+                job.stop()
+                return
             except Exception as e:                                   # noqa: BLE001
                 with lock:
                     st["errors"] += 1
