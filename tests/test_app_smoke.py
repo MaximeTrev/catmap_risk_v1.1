@@ -36,6 +36,7 @@ def make_fakes(script):
     st.session_state = SS()
     st.secrets = mock.MagicMock(); st.secrets.items.side_effect = RuntimeError("no secrets")
     st.calls = []
+    st.polar = []
     M = mock.MagicMock
 
     def rec(name, ret=None):
@@ -79,7 +80,7 @@ def make_fakes(script):
         setattr(st, n, rec(n))
     st.column_config = M()
     plotly = types.ModuleType("plotly"); px = types.ModuleType("plotly.express"); px.pie = M(); plotly.express = px
-    go = types.ModuleType("plotly.graph_objects"); go.Figure = M(); go.Scatterpolar = M(); go.Scatter = M(); plotly.graph_objects = go
+    go = types.ModuleType("plotly.graph_objects"); go.Figure = M(); go.Scatterpolar = lambda **k: (st.polar.append(k), M())[1]; go.Scatter = M(); plotly.graph_objects = go
     folium = M(); sf = types.ModuleType("streamlit_folium"); sf.st_folium = rec("st_folium")
     comp = types.ModuleType("streamlit.components"); comp_v1 = types.ModuleType("streamlit.components.v1")
     comp_v1.html = rec("components_html"); comp.v1 = comp_v1; st.components = comp
@@ -834,14 +835,16 @@ class TestAppSmoke(unittest.TestCase):
         self.assertIn("rr_result", st.session_state)
         self.assertTrue([c for c in st.calls if c[0] == "download"])
 
-    def _gl_run(self, scope, scn="fort", extra=None):
+    def _gl_run(self, scope, scn=None, extra=None):
         import numpy as np
         import pandas as pd
         n = 5
         df = pd.DataFrame({"name": list("ABCDE"), "lat": np.linspace(44, 48, n), "long": np.linspace(1, 5, n), "pays": ["FR", "FR", "DE", "DE", "ES"],
                            "vent_RP10_gust": [20.0, 22, 25, 27, 30], "vent_RP100_gust": [28.0, 30, 33, 36, 40], "seisme_RP475_pga": [0.05, 0.1, 0.2, 0.3, 0.1],
                            "submersion_RP10_raw": [0.0, 0.1, 0.0, 0.4, 0.0], "submersion_RP100_raw": [0.0, 0.3, 0.1, 0.9, 0.0]})
-        script = {"gl_scn": scn, "gl_scope": scope, "button:Calculer l'analyse globale": True, "gl_wf": 1.1}
+        script = {"gl_scope": scope, "button:Calculer l'analyse globale": True, "gl_wf": 1.1}
+        if scn is not None:
+            script["gl_shown"] = scn
         script.update(extra or {})
         app, st = self.load(script)
         app._points_input = lambda kp: (df, "lat", "long", "pts.csv")
@@ -853,8 +856,24 @@ class TestAppSmoke(unittest.TestCase):
             app, st = self._gl_run(scope)
             self.assertFalse([c for c in st.calls if c[0] == "error"], (scope, st.calls))
             self.assertTrue([c for c in st.calls if c[0] == "plotly_chart"], scope)
-        app, st = self._gl_run("Moyenne du portefeuille", scn="(aucun)")
+        app, st = self._gl_run("Moyenne du portefeuille", scn=["hist"])
         self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
+
+    def test_global_radar_one_curve_per_scenario_and_both_approaches(self):
+        app, st = self._gl_run("Moyenne du portefeuille", scn=["hist", "faible", "median", "fort"], extra={"gl_tag": "A et B"})
+        names = [k.get("name") for k in st.polar]
+        self.assertEqual(names.count("Historique"), 2)                  # un radar par approche (A et B)
+        self.assertTrue(any("SSP5-8.5" in str(n_) for n_ in names) and any("SSP1-2.6" in str(n_) for n_ in names))
+        colors = {k["name"]: k["line"]["color"] for k in st.polar}
+        self.assertEqual(colors["Historique"], "#1e88e5")                # historique bleu
+        self.assertTrue(all(k.get("fill") == "toself" for k in st.polar))  # aires colorées semi-transparentes
+        self.assertEqual(len(st.polar), 8)                              # 4 courbes (historique + 3 scénarios) × 2 approches
+        app, st = self._gl_run("Moyenne du portefeuille", scn=["hist", "fort"], extra={"gl_tag": "A"})
+        self.assertEqual(len(st.polar), 2)
+
+    def test_global_ruissellement_in_auto_list(self):
+        app, st = self.load({})
+        self.assertIn("ruissellement", app._GL_AUTO)
 
     def test_global_climate_with_aqueduct_data(self):
         import numpy as np
