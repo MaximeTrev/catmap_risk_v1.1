@@ -6967,7 +6967,7 @@ def _pc_sev_block(tab: str = "") -> None:
             meta = m["meta"] or {}
             st.success(f"Déjà calculé : {meta.get('n_models', '?')} modèles, SSP5-8.5, période de retour {meta.get('T', '?')} ans, le {meta.get('built', '?')}. Inutile de relancer sauf pour recalculer.")
         label = "Recalculer" if m["present"] else "Calculer en arrière-plan"
-        if st.button(label, key=f"pc_sev_go_{tab}", type=None if m["present"] else "primary"):
+        if st.button(label, key=f"pc_sev_go_{tab}", type="secondary" if m["present"] else "primary"):
             cache = gcc.from_secrets(_secrets(), dict(os.environ))
             if not cache.persistent:
                 st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
