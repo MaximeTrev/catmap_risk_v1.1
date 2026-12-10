@@ -79,3 +79,45 @@ class TestGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJobRegistry(unittest.TestCase):
+    def setUp(self):
+        jobs.REGISTRY.clear()
+
+    def test_two_names_run_together_same_name_refused(self):
+        ev = threading.Event()
+
+        def slow(j):
+            ev.wait(5)
+        a, b = jobs.get_job("a"), jobs.get_job("b")
+        self.assertTrue(a.start(slow, total=3))
+        self.assertFalse(a.start(slow))                           # même nom : refusé
+        self.assertTrue(b.start(slow))                            # autre nom : en parallèle
+        self.assertEqual(sum(1 for s in jobs.all_states() if s["running"]), 2)
+        ev.set()
+        for j in (a, b):
+            for _ in range(200):
+                if not j.state()["running"]:
+                    break
+                threading.Event().wait(0.01)
+        self.assertFalse(a.state()["running"])
+
+    def test_cap_on_active_jobs(self):
+        ev = threading.Event()
+        started = [jobs.get_job(f"j{i}").start(lambda j: ev.wait(5)) for i in range(jobs.MAX_ACTIVE_JOBS + 1)]
+        self.assertEqual(started, [True] * jobs.MAX_ACTIVE_JOBS + [False])
+        ev.set()
+
+    def test_error_is_logged_and_job_ends(self):
+        def boom(j):
+            raise ValueError("x")
+        j = jobs.get_job("e")
+        j.start(boom)
+        for _ in range(200):
+            if not j.state()["running"]:
+                break
+            threading.Event().wait(0.01)
+        st = j.state()
+        self.assertFalse(st["running"])
+        self.assertTrue(any("ValueError" in ln for ln in st["lines"]))
