@@ -29,6 +29,13 @@ SCENARIOS = {
 }
 HORIZONS = {2030: "2021-2040", 2050: "2041-2060", 2080: "2081-2100"}
 HORIZON_COLORS = {2030: "#1e88e5", 2050: "#8e24aa", 2080: "#d81b60"}
+# Code couleur des courbes du radar : historique bleu, scénario faible jaune, médian orange, fort rouge.
+HIST_COLOR = "#1e88e5"
+SCENARIO_COLORS = {"faible": "#f9c000", "median": "#fb8c00", "fort": "#e53935"}
+
+
+def curve_color(key: str) -> str:
+    return HIST_COLOR if key == "hist" else SCENARIO_COLORS[key]
 # Réchauffement mondial moyen en °C par rapport à 1850-1900, AR6 WGI SPM tableau SPM.1 (meilleure estimation).
 WARMING = {("faible", 2030): 1.5, ("faible", 2050): 1.7, ("faible", 2080): 1.8,
            ("median", 2030): 1.5, ("median", 2050): 2.0, ("median", 2080): 2.7,
