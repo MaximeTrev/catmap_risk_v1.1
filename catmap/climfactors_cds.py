@@ -319,7 +319,17 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
         job.log("Aucun modèle à traiter.")
         return
     glat, glon = common_grid(area)
+    if len(glat) == 0 or len(glon) == 0:
+        job.log(f"Boîte invalide {[float(x) for x in area]} (sud, ouest, nord, est) : la grille de {STEP_DEG:g}° est vide. Il faut sud < nord et ouest < est, avec au moins 1° "
+                "d'écart (une boîte à cheval sur l'antiméridien n'est pas gérée). Calcul non lancé.")
+        return
     parts = decode_parts(store.get(parts_name(kind)))
+    box_prev = parts.get("BOX")
+    if box_prev is not None and not np.allclose(box_prev, np.asarray(area, float)):
+        job.log(f"Le cache de reprise existant a été construit pour la boîte {[float(x) for x in box_prev]} (sud, ouest, nord, est) ; la boîte demandée est "
+                f"{[float(x) for x in area]}. Reprenez avec la même boîte, ou supprimez {parts_name(kind)} dans le dépôt de cache pour repartir de zéro. Calcul non lancé.")
+        return
+    parts["BOX"] = np.asarray(area, np.float32)
     tasks = []
     for m in models:
         if _key("H", m) not in parts:
@@ -335,7 +345,7 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
             f"grille {len(glat)}×{len(glon)} à {STEP_DEG:g}°.")
     gate = None
     if int(workers) > 1:
-        jobs.CDS_GATE.configure(int(workers), reset=False)
+        jobs.CDS_GATE.register(f"cmip6_{kind}", int(workers))
         gate = jobs.CDS_GATE
     lock = threading.Lock()
     st = {"done": total_all - len(tasks), "errors": 0, "last": time.time(), "dirty": False}
@@ -400,9 +410,13 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
                 flush()
 
     ths = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, int(workers)))]
-    for t in ths:
-        t.start()
-    for t in ths:
-        t.join()
+    try:
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+    finally:
+        if gate is not None:
+            jobs.CDS_GATE.unregister(f"cmip6_{kind}")
     flush(final=True)
     job.log(("Arrêté" if job.stopping else "Terminé") + f" : {st['done']}/{total_all} requêtes en cache, {st['errors']} échec(s).")
