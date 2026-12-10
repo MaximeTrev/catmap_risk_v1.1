@@ -599,7 +599,7 @@ class TestAppSmoke(unittest.TestCase):
         with mock.patch.object(cop, "fetch_form", return_value=form):
             app._wind_section()
         self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
-        self.assertEqual(set(st.session_state["cop_forms"]), {"timeseries", "storms"})
+        self.assertEqual(set(st.session_state["cop_forms"]), {"timeseries", "storms", "cmip6", "cordex"})
         self.assertFalse([c for c in st.calls if c[0] == "info"])
 
     def test_wind_end_to_end_with_fake_cds(self):
