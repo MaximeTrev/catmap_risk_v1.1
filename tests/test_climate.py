@@ -78,3 +78,14 @@ def test_tropical_cyclone_factor():
     assert np.allclose(usr["vent_RP100_gust"], 40.0)
     zero, _ = cl.future_frame(df, "faible", 2030, baseline=1.5, tc=tc)
     assert np.allclose(zero["vent_RP100_gust"], 40.0)
+
+
+def test_pattern_scale_and_wind_factor():
+    f = np.array([1.10, 0.90])
+    assert np.allclose(cl.pattern_scale(f, "fort", 2080), f)                       # référence
+    assert np.allclose(cl.pattern_scale(f, "faible", 2030, baseline=1.0), 1 + (f - 1) * 0.5 / 3.4)
+    df = pd.DataFrame({"vent_RP50_gust": [30.0, 30.0]})
+    out, notes = cl.future_frame(df, "fort", 2080, wind_fac={"fac": f, "case": "médiane"})
+    assert np.allclose(out["vent_RP50_gust"], [33.0, 27.0]) and "Severino" in notes[0]
+    usr, _ = cl.future_frame(df, "fort", 2080, user={"vent": 1.0}, wind_fac={"fac": f})
+    assert np.allclose(usr["vent_RP50_gust"], 30.0)
