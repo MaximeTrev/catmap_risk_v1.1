@@ -19,6 +19,7 @@ import datetime as _dt
 import io
 import re
 import time
+import zipfile
 from typing import Callable, Optional
 
 import numpy as np
@@ -236,7 +237,6 @@ def _open_zip():
 
 def run_job(job, store, scenario: str = "ssp585", T: float = RT_DEFAULT) -> None:
     """Calcul d'arrière-plan : lit le zip à distance, construit les facteurs, les enregistre dans le cache durable (``gust_cmip6/``). ``job`` : ``jobs.Job``."""
-    import zipfile
     job.log("Lecture de l'index du zip Zenodo (sans téléchargement complet)…")
     zf = _open_zip()
     t0 = time.time()
