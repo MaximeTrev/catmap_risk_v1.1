@@ -163,6 +163,18 @@ class TestJob(unittest.TestCase):
         self.assertEqual(job.state()["errors"], 10)
         self.assertEqual(cc.build_outputs(cc.decode_parts(store.d["rain_cmip6/parts.npz"]), "rain", np.array([40.0]), np.array([0.0]))[0], {})   # 4 modèles < 5
 
+    def test_licence_error_stops_immediately(self):
+        c = FakeClient()
+
+        def retr(dataset, req, target):
+            with c.lock:
+                c.reqs.append(req)
+            raise RuntimeError("403 Forbidden required licences not accepted")
+        c.retrieve = retr
+        job, store = self.run_it(c, list(cc.DEFAULT_MODELS[:3]), workers=1)
+        self.assertLessEqual(len(c.reqs), 1)
+        self.assertTrue(any("Licence" in l for l in job.state()["lines"]))
+
     def test_bad_request_tries_variants(self):
         c = FakeClient(fail=lambda r: "data_format" in r)
         c.retrieve_orig = c.retrieve
