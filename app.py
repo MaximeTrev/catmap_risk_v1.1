@@ -21,6 +21,7 @@ import io
 import logging
 from pathlib import Path
 
+import os
 import pandas as pd
 import streamlit as st
 
@@ -69,6 +70,7 @@ from catmap import gustcache as gcc
 from catmap import globalrisk as gr_
 from catmap import gustjob as gjob
 from catmap import gustzone as gzn
+from catmap import jobs as jb_
 from catmap import geocountry as gcn
 
 ROOT = Path(__file__).resolve().parent
@@ -4470,9 +4472,7 @@ def _wind_section():
                "des deux jeux de données sur leurs pages, puis ajoutez la clé dans les secrets."))
     with st.expander("Catalogue Copernicus (contrôle des paramètres, sans clé)"):
         _wind_catalogue_reader()
-    if ok_key:
-        with st.expander("Précalculer une zone dans le cache des GEV (pays, boîte ou continent)"):
-            _gust_zone_block()
+    _precompute_panel("Vent & tempête")
     df, lat_c, lon_c, name = _points_input("wd_")
     if df is None:
         return
@@ -6862,7 +6862,6 @@ def _gl_aqueduct_future(base: pd.DataFrame, lat_c: str, lon_c: str, horizons, rp
 def _gl_severino_factors(base: "pd.DataFrame", lat_c: str, lon_c: str) -> Optional[dict]:
     """Facteurs de vent CMIP6 par point (Severino et al. 2024) lus dans le cache durable ``gust_cmip6/``. Renvoie {lat_col, lon_col, fac, case} ou None."""
     from catmap import climfactors_severino as sv_
-    from catmap import jobs as jb_
     case_lbl = st.selectbox("Cas (dispersion entre modèles CMIP6)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key="gl_sv_case")
     case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
     cache = gcc.from_secrets(_secrets(), dict(os.environ))
@@ -6871,22 +6870,8 @@ def _gl_severino_factors(base: "pd.DataFrame", lat_c: str, lon_c: str) -> Option
         raw = cache.store.get(sv_.CACHE_NAME)
     except Exception as e:                                           # noqa: BLE001
         st.caption(f"Lecture du cache impossible : {type(e).__name__} : {str(e)[:150]}")
-    job = jb_.get_job("severino_cmip6")
-    js = job.state()
-    if js["running"]:
-        st.caption(f"Calcul en cours : {js['done']}/{js['total']} modèles, {js['rate_min']:.1f} modèle/min (moyenne {js['rate_avg_min']:.1f}). "
-                   "Cliquez sur n'importe quel contrôle pour actualiser.")
-        if st.button("Arrêter le calcul des facteurs CMIP6", key="gl_sv_stop"):
-            job.stop()
-        st.code("\n".join(js["lines"][-8:]) or "…", language=None)
-    elif raw is None:
-        st.caption("Facteurs CMIP6 absents du cache : lancez le calcul une fois (lecture à distance de l'archive Zenodo de 1,1 Go par plages d'octets, sans la télécharger en entier ; "
-                   "enregistrement dans `gust_cmip6/` du dépôt de cache). Sans facteurs, vent et tempête restent inchangés.")
-        if st.button("Calculer les facteurs CMIP6 en arrière-plan (Severino et al. 2024)", key="gl_sv_go"):
-            if not cache.persistent:
-                st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
-            elif not job.start(lambda j: sv_.run_job(j, cache.store)):
-                st.warning("Trop de tâches actives ou calcul déjà en cours.")
+    if raw is None:
+        st.caption("Facteurs CMIP6 absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (en haut de l'onglet). Sans eux, vent et tempête restent inchangés.")
     if raw is None:
         return None
     try:
@@ -6903,6 +6888,129 @@ def _gl_severino_factors(base: "pd.DataFrame", lat_c: str, lon_c: str) -> Option
                f"{cov}/{len(base)} point(s) couverts (Europe, 31–75° N, ±29° E), les autres restent inchangés. Les horizons 2030/2050 et les scénarios faible/médian sont "
                "obtenus par proportionnalité au réchauffement (hypothèse CatMap).")
     return {"lat_col": lat_c, "lon_col": lon_c, "fac": f, "case": case_lbl.lower()}
+
+
+
+_PC_TABS = ("Analyse globale", "Vent & tempête")
+
+
+def _pc_sev_state(force: bool = False) -> dict:
+    """État (mémorisé 2 min) des facteurs CMIP6 dans le cache durable."""
+    import time as _t
+    from catmap import climfactors_severino as sv_
+    ss = st.session_state
+    m = ss.get("pc_sev")
+    if m and not force and _t.time() - m["t"] < 120:
+        return m
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    m = {"t": _t.time(), "present": False, "meta": None, "persistent": cache.persistent, "err": None}
+    try:
+        raw = cache.store.get(sv_.CACHE_NAME)
+        if raw is not None:
+            m["present"] = True
+            m["meta"] = sv_.decode(raw).get("meta", {})
+    except Exception as e:                                           # noqa: BLE001
+        m["err"] = f"{type(e).__name__} : {str(e)[:150]}"
+    ss["pc_sev"] = m
+    return m
+
+
+def _pc_status_gust() -> tuple:
+    js = gzn.state()
+    if js["running"]:
+        return "en cours", f"{js['done']}/{js['total']} mailles"
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        return "indisponible", "clé Copernicus absente des secrets"
+    n = len(cache.base)
+    return ("fait en partie" if n else "à faire"), (f"{n} mailles dans le fichier global du dépôt ; les mailles déjà en cache sont sautées au lancement" if n else "aucune maille dans le fichier global du dépôt")
+
+
+def _pc_status_sev() -> tuple:
+    js = jb_.get_job("severino_cmip6").state()
+    if js["running"]:
+        return "en cours", f"{js['done']}/{js['total']} modèles"
+    m = _pc_sev_state()
+    if m["err"]:
+        return "indisponible", m["err"]
+    if m["present"]:
+        meta = m["meta"] or {}
+        return "fait", f"{meta.get('n_models', '?')} modèles, calculé le {meta.get('built', '?')}"
+    return "à faire", "facteurs absents du cache durable"
+
+
+@st.fragment(run_every=10)
+def _pc_sev_block() -> None:
+    from catmap import climfactors_severino as sv_
+    ss = st.session_state
+    st.markdown("**Facteurs de vent CMIP6 (Severino et al. 2024)** : rapport futur/historique du niveau de retour de l'intensité des tempêtes hivernales, par modèle CMIP6 puis médiane et "
+                "quartiles. Lecture à distance de l'archive Zenodo (1,1 Go) par plages d'octets, sans la télécharger en entier ni passer par le CDS (ne gêne pas le précalcul ERA5). "
+                "Résultat enregistré dans `gust_cmip6/` du dépôt de cache.\n\n" + refs_md("severino_wind", "severino_data"))
+    job = jb_.get_job("severino_cmip6")
+    js = job.state()
+    m = _pc_sev_state()
+    if js["running"]:
+        ss["pc_sev_was"] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} modèles ({js['errors']} en erreur)")
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Débit (5 min)", f"{js['rate_min']:.2f} modèles/min")
+        k2.metric("Débit moyen", f"{js['rate_avg_min']:.2f} modèles/min")
+        eta = js.get("eta_s")
+        k3.metric("Temps restant estimé", "—" if not eta else f"{eta / 60:.0f} min")
+        if st.button("Arrêter", key="pc_sev_stop"):
+            job.stop()
+    else:
+        if ss.pop("pc_sev_was", False):
+            _pc_sev_state(force=True)
+            st.rerun()
+        if m["present"]:
+            meta = m["meta"] or {}
+            st.success(f"Déjà calculé : {meta.get('n_models', '?')} modèles, SSP5-8.5, période de retour {meta.get('T', '?')} ans, le {meta.get('built', '?')}. Inutile de relancer sauf pour recalculer.")
+        label = "Recalculer" if m["present"] else "Calculer en arrière-plan"
+        if st.button(label, key="pc_sev_go", type=None if m["present"] else "primary"):
+            cache = gcc.from_secrets(_secrets(), dict(os.environ))
+            if not cache.persistent:
+                st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
+            elif not job.start(lambda j: sv_.run_job(j, cache.store)):
+                st.warning("Trop de tâches actives (3 au maximum) ou calcul déjà en cours.")
+            else:
+                st.rerun()
+    if js["lines"]:
+        with st.expander("Journal", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-15:]))
+
+
+def _pc_gust_block() -> None:
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        st.caption("Clé d'API Copernicus absente des secrets (`CDSAPI_KEY`) : précalcul indisponible.")
+        return
+    _gust_zone_block()
+
+
+_PRECOMPUTES = [
+    {"label": "Rafale ERA5 par zone (GEV)", "tabs": _PC_TABS, "status": _pc_status_gust, "block": _pc_gust_block},
+    {"label": "Vent CMIP6 : facteurs climat (Severino)", "tabs": _PC_TABS, "status": _pc_status_sev, "block": _pc_sev_block},
+]
+
+
+def _precompute_panel(tab: str) -> None:
+    """Menu replié en haut de l'onglet : un sous-onglet par précalcul disponible, avec son état (fait, en cours, à faire)."""
+    items = [p for p in _PRECOMPUTES if tab in p["tabs"]]
+    if not items:
+        return
+    stats = []
+    for p in items:
+        try:
+            stats.append(p["status"]())
+        except Exception as e:                                       # noqa: BLE001
+            stats.append(("indisponible", f"{type(e).__name__}"))
+    running = sum(1 for s_ in stats if s_[0] == "en cours")
+    with st.expander("Précalculs disponibles dans cet onglet (facultatif)" + (f" : {running} en cours" if running else "")):
+        subs = st.tabs([f"{p['label']} ({s_[0]})" for p, s_ in zip(items, stats)])
+        for sub, p, s_ in zip(subs, items, stats):
+            with sub:
+                st.caption(f"État : {s_[0]}. {s_[1]}.")
+                p["block"]()
 
 
 
@@ -7124,6 +7232,7 @@ def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label
 
 
 def _global_section():
+    _precompute_panel("Analyse globale")
     st.markdown("**Analyse globale** : niveau de risque de chaque bâtiment, par aléa et par période de retour, avec un niveau moyen.")
     _help_line("Méthode de l'analyse globale",
                "Le bouton **Analyser les risques** calcule d'abord les aléas manquants avec les réglages par défaut des onglets correspondants (débordement JRC, submersion Aqueduct, "
