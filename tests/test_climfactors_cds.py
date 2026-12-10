@@ -175,6 +175,26 @@ class TestJob(unittest.TestCase):
         self.assertLessEqual(len(c.reqs), 1)
         self.assertTrue(any("Licence" in l for l in job.state()["lines"]))
 
+    def test_other_box_refused_when_parts_exist(self):
+        models = list(cc.DEFAULT_MODELS[:1])
+        job, store = self.run_it(FakeClient(), models)
+        c2 = FakeClient()
+        jobs.REGISTRY.clear()
+        job2 = jobs.get_job("cmip6_rain")
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            cc.run_job(job2, store, c2, "rain", area=(-90, -180, 90, 180), models=models, workers=1, save_every_s=0, form=FORM, sleep=lambda s: None, tmp_dir=t, reader=fake_reader)
+        self.assertEqual(c2.reqs, [])
+        self.assertTrue(any("boîte" in l for l in job2.state()["lines"]))
+
+    def test_empty_grid_refused(self):
+        jobs.REGISTRY.clear()
+        job = jobs.get_job("cmip6_rain")
+        c = FakeClient()
+        cc.run_job(job, FakeStore(), c, "rain", area=(40.2, 0.2, 40.8, 0.8), models=list(cc.DEFAULT_MODELS[:1]), workers=1, save_every_s=0, form=FORM, reader=fake_reader)
+        self.assertEqual(c.reqs, [])
+        self.assertTrue(any("invalide" in l for l in job.state()["lines"]))
+
     def test_bad_request_tries_variants(self):
         c = FakeClient(fail=lambda r: "data_format" in r)
         c.retrieve_orig = c.retrieve
