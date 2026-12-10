@@ -4074,6 +4074,24 @@ def _wind_catalogue_reader():
                            f"copernicus_{key}_form.json", "application/json", key=f"cop_dl_{key}")
 
 
+def _wind_constraints_reader():
+    """Contraintes (combinaisons valides) d'un jeu Copernicus, à télécharger en JSON (aucune clé requise)."""
+    ds_key = st.selectbox("Jeu de données", ["cordex", "cmip6"], format_func=lambda k: cop.DATASETS[k], key="cop_con_ds")
+    if st.button("Lire les contraintes (combinaisons valides)", key="cop_con_go"):
+        try:
+            with st.spinner("Lecture des contraintes…"):
+                st.session_state["cop_con"] = {"key": ds_key, "data": cop.fetch_constraints(cop.DATASETS[ds_key])}
+        except cop.CopernicusError as e:
+            st.session_state.pop("cop_con", None)
+            st.error(f"Lecture impossible : {e}")
+    got = st.session_state.get("cop_con")
+    if got:
+        n = len(got["data"]) if isinstance(got["data"], list) else 0
+        st.caption(f"{n} contrainte(s) lue(s) pour `{cop.DATASETS[got['key']]}`.")
+        st.download_button("Télécharger les contraintes (JSON)", cop.pretty(got["data"]).encode("utf-8"), f"copernicus_{got['key']}_constraints.json", "application/json",
+                           key="cop_con_dl")
+
+
 def _wind_map(res, col, cls_fn=None, palette=None, labels=None, popup_suffix="_gust", key="wd_map"):
     import folium
     pts = res.dropna(subset=["lat_f", "lon_f"])
@@ -4475,6 +4493,7 @@ def _wind_section():
                "des deux jeux de données sur leurs pages, puis ajoutez la clé dans les secrets."))
     with st.expander("Catalogue Copernicus (contrôle des paramètres, sans clé)"):
         _wind_catalogue_reader()
+        _wind_constraints_reader()
     _precompute_panel("Vent & tempête")
     df, lat_c, lon_c, name = _points_input("wd_")
     if df is None:
@@ -7074,6 +7093,8 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
                     st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
                 elif not models:
                     st.warning("Choisissez au moins un modèle.")
+                elif not (float(s_) < float(n_) and float(w_) < float(e_)):
+                    st.warning("Boîte invalide : il faut sud < nord et ouest < est (une boîte à cheval sur l'antiméridien n'est pas gérée).")
                 else:
                     client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
                     area = (float(s_), float(w_), float(n_), float(e_))
