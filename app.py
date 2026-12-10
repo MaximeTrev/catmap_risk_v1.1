@@ -6859,6 +6859,53 @@ def _gl_aqueduct_future(base: pd.DataFrame, lat_c: str, lon_c: str, horizons, rp
     return out
 
 
+def _gl_severino_factors(base: "pd.DataFrame", lat_c: str, lon_c: str) -> Optional[dict]:
+    """Facteurs de vent CMIP6 par point (Severino et al. 2024) lus dans le cache durable ``gust_cmip6/``. Renvoie {lat_col, lon_col, fac, case} ou None."""
+    from catmap import climfactors_severino as sv_
+    from catmap import jobs as jb_
+    case_lbl = st.selectbox("Cas (dispersion entre modèles CMIP6)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key="gl_sv_case")
+    case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    raw = None
+    try:
+        raw = cache.store.get(sv_.CACHE_NAME)
+    except Exception as e:                                           # noqa: BLE001
+        st.caption(f"Lecture du cache impossible : {type(e).__name__} : {str(e)[:150]}")
+    job = jb_.get_job("severino_cmip6")
+    js = job.state()
+    if js["running"]:
+        st.caption(f"Calcul en cours : {js['done']}/{js['total']} modèles, {js['rate_min']:.1f} modèle/min (moyenne {js['rate_avg_min']:.1f}). "
+                   "Cliquez sur n'importe quel contrôle pour actualiser.")
+        if st.button("Arrêter le calcul des facteurs CMIP6", key="gl_sv_stop"):
+            job.stop()
+        st.code("\n".join(js["lines"][-8:]) or "…", language=None)
+    elif raw is None:
+        st.caption("Facteurs CMIP6 absents du cache : lancez le calcul une fois (lecture à distance de l'archive Zenodo de 1,1 Go par plages d'octets, sans la télécharger en entier ; "
+                   "enregistrement dans `gust_cmip6/` du dépôt de cache). Sans facteurs, vent et tempête restent inchangés.")
+        if st.button("Calculer les facteurs CMIP6 en arrière-plan (Severino et al. 2024)", key="gl_sv_go"):
+            if not cache.persistent:
+                st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
+            elif not job.start(lambda j: sv_.run_job(j, cache.store)):
+                st.warning("Trop de tâches actives ou calcul déjà en cours.")
+    if raw is None:
+        return None
+    try:
+        dec = sv_.decode(raw)
+    except Exception as e:                                           # noqa: BLE001
+        st.caption(f"Facteurs CMIP6 illisibles : {type(e).__name__}")
+        return None
+    meta = dec.get("meta", {})
+    lat = pd.to_numeric(base[lat_c], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(base[lon_c], errors="coerce").to_numpy(float)
+    f = sv_.factor_at_points(dec, lat, lon, case)
+    cov = int(np.sum(f != 1.0))
+    st.caption(f"Facteurs CMIP6 : {meta.get('n_models', '?')} modèles, SSP5-8.5 2070-2100 contre 1980-2010, période de retour {meta.get('T', '?')} ans ; "
+               f"{cov}/{len(base)} point(s) couverts (Europe, 31–75° N, ±29° E), les autres restent inchangés. Les horizons 2030/2050 et les scénarios faible/médian sont "
+               "obtenus par proportionnalité au réchauffement (hypothèse CatMap).")
+    return {"lat_col": lat_c, "lon_col": lon_c, "fac": f, "case": case_lbl.lower()}
+
+
+
 def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: str) -> dict:
     """Réglages du changement climatique de l'Analyse globale. Renvoie le contexte utilisé par le radar."""
     base = got["base"]
@@ -6870,7 +6917,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                "interpolé par le réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
                "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur ou appliquer le facteur des cyclones tropicaux (Knutson et al. 2020) dans une bande de latitude. "
                "**Grêle, RGA, ruissellement** : non modifiés pour l'instant. Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n"
-               + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "knutson_tc", "gee"), wide=True, label_style="font-size:.875rem")
+               + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "severino_data", "knutson_tc", "gee"), wide=True, label_style="font-size:.875rem")
     c1, c2, c3 = st.columns(3)
     with c1:
         shown = _ms_help("Courbes affichées", "Historique et scénarios à comparer sur le radar et le graphique d'évolution. Un clic sur la légende du graphique masque ou réaffiche aussi une courbe.",
@@ -6883,14 +6930,16 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                                "Valeur non fournie par CatMap : à renseigner avec une source. 0 = tout le réchauffement AR6 est compté comme à venir (effet majoré).", left=True,
                                min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base"))
     scn_shown = [k for k in shown if k in cl_.SCENARIOS]
-    user_f, tc_cfg = {}, None
+    user_f, tc_cfg, wind_fac = {}, None, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
     if scn_shown and wind_keys:
         wmode = _radio_help("Vent et tempête", "Aucun facteur par défaut : le signe du changement des tempêtes en Europe n'est pas robuste (Severino et al. 2024). « Facteur saisi » : multiplicateur "
                             "global de la rafale à période de retour fixe. « Cyclones tropicaux » : vent maximal environ +5 % à +2 °C (fourchette 1 à 10 %), ramené à un coefficient par °C "
                             "(hypothèse de linéarité CatMap) et appliqué aux points dont la latitude absolue est dans la bande choisie (hypothèse CatMap, non sourcée). Les rafales ERA5 ne "
-                            "représentent pas bien les cyclones : à lire avec prudence.\n\n" + refs_md("severino_wind", "knutson_tc"),
-                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)"], horizontal=True, key="gl_wmode")
+                            "représentent pas bien les cyclones : à lire avec prudence. « Europe : facteurs CMIP6 » : rapport futur/historique du niveau de retour de l'intensité de tempête hivernale, calculé par modèle "
+                            "(loi de Gumbel, moments L, maxima par saison) sur les données de Severino et al. (2024), puis médiane et quartiles entre modèles ; SSP5-8.5 2070-2100, ramené aux autres "
+                            "scénarios et horizons par proportionnalité au réchauffement (hypothèse CatMap) ; dispersion forte, signe non robuste partout.\n\n" + refs_md("severino_wind", "severino_data", "knutson_tc"),
+                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)", "Europe : facteurs CMIP6 (Severino et al. 2024)"], horizontal=True, key="gl_wmode")
         if wmode == "Facteur saisi":
             wf = st.number_input("Facteur sur la rafale à période de retour fixe ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf")
             user_f = {k: float(wf) for k in wind_keys}
@@ -6900,6 +6949,8 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
             hi_ = float(w2.number_input("Latitude absolue max (°)", min_value=0.0, max_value=60.0, value=30.0, step=1.0, key="gl_tc_hi"))
             case_ = w3.selectbox("Cas", ["central", "bas", "haut"], key="gl_tc_case")
             tc_cfg = {"lat_col": lat_c, "band": (lo_, hi_), "case": case_}
+        elif wmode.startswith("Europe"):
+            wind_fac = _gl_severino_factors(base, lat_c, lon_c)
     has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
     aq = st.session_state.get("gl_aq_res")
     aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(base))
@@ -6921,7 +6972,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         have = aq_ok and (hsel in aq["data"]["coast"] or hsel in aq["data"]["river"])
         if not have:
             st.caption(f"Valeurs futures Aqueduct non lues pour {hsel} : submersion et débordement restent à leur valeur actuelle dans les courbes des scénarios.")
-    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg,
+    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg, "wf": wind_fac,
             "aq": aq["data"]["coast"] if aq_ok else None, "rv": aq["data"]["river"] if aq_ok else None}
 
 
@@ -6954,7 +7005,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
     if "hist" in ctx["shown"]:
         outs["hist"] = out_t
     for sc_ in ctx["scn"]:
-        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"])[ctx["h"]]
+        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"))[ctx["h"]]
         outs[sc_] = o_
         notes += nt
     if not outs:
@@ -7024,7 +7075,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
         if "hist" in ctx["shown"]:
             outs_e["hist"] = gr_.analyse(base, cfg_e)[0]
         for sc_ in ctx["scn"]:
-            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"])[ctx["h"]][0]
+            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"))[ctx["h"]][0]
         import plotly.graph_objects as go
         for t in tags:
             recs = []
