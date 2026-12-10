@@ -18,6 +18,8 @@ CATALOGUE_URL = "https://cds.climate.copernicus.eu/api/catalogue/v1/collections/
 DATASETS = {
     "timeseries": "reanalysis-era5-single-levels-timeseries",
     "storms": "sis-european-wind-storm-reanalysis",
+    "cmip6": "projections-cmip6",
+    "cordex": "projections-cordex-domains-single-levels",
 }
 
 
