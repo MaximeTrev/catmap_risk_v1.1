@@ -114,6 +114,9 @@ REFS = {
     "severino_wind": ["Severino, L., et al. (2024). *Natural Hazards and Earth System Sciences*, 24, 1555–1578 (dommages des tempêtes hivernales européennes, 30 modèles CMIP6, "
                       "CLIMADA, 2070-2100 contre 1980-2010) : le sens du changement varie selon les régions et la dispersion entre modèles domine ; "
                       "ce sont des changements de dommages, pas de vitesse de vent."],
+    "severino_data": ["Severino, L., et al. (2024). Jeu de données et scripts de l'étude sur les tempêtes hivernales européennes (aléas CLIMADA par modèle CMIP6, historique et "
+                      "SSP1-2.6 à SSP5-8.5), Zenodo, doi 10.5281/zenodo.11058585 (données) et 10.5281/zenodo.11048701 (scripts), licence CC-BY 4.0. "
+                      "CatMap en tire des facteurs de niveau de retour par modèle (méthode CatMap, non publiée par les auteurs)."],
     "knutson_tc": ["Knutson, T., et al. (2020). Tropical cyclones and climate change assessment, Part II: Projected response to anthropogenic warming. *Bulletin of the "
                    "American Meteorological Society*, 101(3) (à +2 °C : part des cyclones de catégories 4-5 en hausse, vent maximal en hausse d'environ 5 %, "
                    "précipitations en hausse d'environ 14 % ; fréquence incertaine). Résumé consulté, article complet non consulté."],
