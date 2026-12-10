@@ -42,6 +42,24 @@ def fetch_form(dataset: str, session=None, timeout: int = 30) -> Any:
         raise CopernicusError(f"réponse non JSON ({type(e).__name__})") from e
 
 
+CONSTRAINTS_URL = "https://cds.climate.copernicus.eu/api/catalogue/v1/collections/{dataset}/constraints.json"
+
+
+def fetch_constraints(dataset: str, session=None, timeout: int = 60) -> Any:
+    """Contraintes du jeu de données (combinaisons valides de champs). Ne demande aucune clé."""
+    import requests
+    try:
+        r = (session or requests).get(CONSTRAINTS_URL.format(dataset=dataset), timeout=timeout, headers={"Accept": "application/json"})
+    except Exception as e:                                       # noqa: BLE001
+        raise CopernicusError(f"{type(e).__name__}: {str(e)[:160]}") from e
+    if r.status_code != 200:
+        raise CopernicusError(f"HTTP {r.status_code}")
+    try:
+        return r.json()
+    except Exception as e:                                       # noqa: BLE001
+        raise CopernicusError(f"réponse non JSON ({type(e).__name__})") from e
+
+
 def _collect(node: Any, out: list, labels: dict) -> None:
     if isinstance(node, dict):
         vals = node.get("values")
