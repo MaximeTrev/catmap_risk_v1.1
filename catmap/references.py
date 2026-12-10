@@ -117,6 +117,9 @@ REFS = {
     "severino_data": ["Severino, L., et al. (2024). Jeu de données et scripts de l'étude sur les tempêtes hivernales européennes (aléas CLIMADA par modèle CMIP6, historique et "
                       "SSP1-2.6 à SSP5-8.5), Zenodo, doi 10.5281/zenodo.11058585 (données) et 10.5281/zenodo.11048701 (scripts), licence CC-BY 4.0. "
                       "CatMap en tire des facteurs de niveau de retour par modèle (méthode CatMap, non publiée par les auteurs)."],
+    "cmip6_cds": ["Eyring, V., et al. (2016). Overview of the Coupled Model Intercomparison Project Phase 6 (CMIP6) experimental design and organization. *Geoscientific Model "
+                  "Development*, 9, 1937–1958. Données : Copernicus Climate Change Service, « CMIP6 climate projections » (jeu `projections-cmip6`), Climate Data Store. "
+                  "Scénarios SSP : O'Neill, B., et al. (2016), *Geoscientific Model Development*, 9, 3461–3482. Références citées de mémoire (références complètes non reconsultées ici)."],
     "knutson_tc": ["Knutson, T., et al. (2020). Tropical cyclones and climate change assessment, Part II: Projected response to anthropogenic warming. *Bulletin of the "
                    "American Meteorological Society*, 101(3) (à +2 °C : part des cyclones de catégories 4-5 en hausse, vent maximal en hausse d'environ 5 %, "
                    "précipitations en hausse d'environ 14 % ; fréquence incertaine). Résumé consulté, article complet non consulté."],
