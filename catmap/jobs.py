@@ -132,3 +132,87 @@ class Gate:
 
 
 CDS_GATE = Gate()                                                  # une seule porte par compte CDS, partagée par tous les calculs
+
+
+# --------------------------------------------------------------------------- tâches nommées (plusieurs calculs de fond en même temps)
+MAX_ACTIVE_JOBS = 3
+
+
+class Job:
+    """Un calcul d'arrière-plan nommé : état, journal, arrêt, débit (fichiers/min). Un même nom ne tourne qu'une fois ; des noms différents tournent en parallèle
+    (dans la limite de ``MAX_ACTIVE_JOBS``). Les requêtes CDS passent par la porte partagée ``CDS_GATE``."""
+
+    def __init__(self, name: str, clock: Callable[[], float] = time.time):
+        self.name = name
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.meter = RateMeter(clock=clock)
+        self.clock = clock
+        self.s: dict = {"running": False, "lines": [], "total": 0, "done": 0, "skipped": 0, "errors": 0, "started": None, "info": {}}
+
+    def log(self, text: str) -> None:
+        with self.lock:
+            self.s["lines"].append(f"[{time.strftime('%H:%M:%S')}] {text}")
+            del self.s["lines"][:-300]
+
+    def progress(self, done: Optional[int] = None, skipped: Optional[int] = None, errors: Optional[int] = None, completed: int = 0) -> None:
+        with self.lock:
+            for k, v in (("done", done), ("skipped", skipped), ("errors", errors)):
+                if v is not None:
+                    self.s[k] = v
+        if completed:
+            self.meter.add(completed)
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    @property
+    def stopping(self) -> bool:
+        return self.stop_event.is_set()
+
+    def state(self) -> dict:
+        with self.lock:
+            d = dict(self.s)
+            d["lines"] = list(self.s["lines"])
+        d["name"] = self.name
+        d["rate_min"] = round(self.meter.per_min(), 2)
+        d["rate_avg_min"] = round(self.meter.avg_per_min(), 2)
+        d["eta_s"] = self.meter.eta_s(max(0, d["total"] - d["done"])) if d["running"] else None
+        return d
+
+    def start(self, fn: Callable[["Job"], None], total: int = 0, info: Optional[dict] = None) -> bool:
+        """Lance ``fn(job)`` dans un fil. Refuse (False) si ce nom tourne déjà ou si trop de tâches sont actives."""
+        with self.lock:
+            if self.s["running"]:
+                return False
+        if sum(1 for j in list(REGISTRY.values()) if j is not self and j.s["running"]) >= MAX_ACTIVE_JOBS:
+            return False
+        with self.lock:
+            self.s.update(running=True, lines=[], total=int(total), done=0, skipped=0, errors=0, started=self.clock(), info=dict(info or {}))
+        self.stop_event.clear()
+        self.meter.start()
+
+        def work() -> None:
+            try:
+                fn(self)
+            except Exception as e:                                       # noqa: BLE001
+                self.log(f"Erreur : {type(e).__name__}: {str(e)[:300]}")
+            finally:
+                with self.lock:
+                    self.s["running"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+
+REGISTRY: dict = {}
+
+
+def get_job(name: str) -> Job:
+    if name not in REGISTRY:
+        REGISTRY[name] = Job(name)
+    return REGISTRY[name]
+
+
+def all_states() -> list:
+    return [j.state() for j in list(REGISTRY.values())]
