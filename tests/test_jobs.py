@@ -77,6 +77,21 @@ class TestGate(unittest.TestCase):
         self.assertEqual((g.limit, g.ceiling), (5, 5))
 
 
+class TestGateRegister(unittest.TestCase):
+    def test_sum_of_demands(self):
+        g = jobs.Gate(limit=1, ceiling=1)
+        g.register("a", 3)
+        self.assertEqual((g.ceiling, g.limit), (3, 3))
+        g.register("b", 3)
+        self.assertEqual((g.ceiling, g.limit), (6, 6))
+        g.queue_full() if g.in_flight else None
+        g.unregister("a")
+        self.assertEqual(g.ceiling, 3)
+        self.assertLessEqual(g.limit, 3)
+        g.unregister("b")
+        self.assertEqual((g.ceiling, g.limit), (1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 
