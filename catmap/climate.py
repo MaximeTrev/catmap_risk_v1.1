@@ -98,6 +98,15 @@ def tc_multiplier(d_t: float, case: str = "central") -> float:
     return 1.0 + TC_WIND_PER_DEG[case] * float(d_t)
 
 
+def pattern_scale(f, scn: str, horizon: int, baseline: float = 0.0, ref: tuple = ("fort", 2080)):
+    """Mise à l'échelle par le réchauffement (« pattern scaling ») d'un facteur f calculé pour le scénario/horizon ``ref`` : 1 + (f − 1) · ΔT(cible) / ΔT(réf).
+    Hypothèse : le changement est proportionnel au réchauffement global (à l'échelle de la valeur, f peut être un tableau)."""
+    d_ref = delta_warming(ref[0], ref[1], baseline)
+    if d_ref <= 0:
+        return np.ones_like(np.asarray(f, float))
+    return 1.0 + (np.asarray(f, float) - 1.0) * delta_warming(scn, horizon, baseline) / d_ref
+
+
 def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None) -> tuple[Optional[float], str]:
     """(facteur multiplicatif sur l'intensité à période de retour fixe, note). ``None`` = aléa non modifié."""
     d_t = delta_warming(scn, horizon, baseline)
@@ -119,9 +128,10 @@ def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Op
 
 
 def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None,
-                 submersion: Optional[dict] = None, river: Optional[dict] = None, tc: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
+                 submersion: Optional[dict] = None, river: Optional[dict] = None, tc: Optional[dict] = None,
+                 wind_fac: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
     """Copie de ``df`` dont les colonnes d'intensité par période de retour sont remplacées par leur valeur future. ``submersion`` : dictionnaire
-    ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée. ``river`` : écarts fluviaux
+    ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée. ``wind_fac`` : ``{"lat_col","lon_col","fac":array}`` facteur par point (CMIP6, Severino et al. 2024, SSP5-8.5 fin de siècle) mis à l'échelle par le réchauffement. ``river`` : écarts fluviaux
     Aqueduct (futur − historique, en m) ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}``, ajoutés à la hauteur de débordement et bornés à 0 ; sinon non modifié."""
     out = df.copy()
     notes: list = []
@@ -150,6 +160,14 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
                     out[c] = np.maximum(0.0, cur + delta)
             notes.append("Débordement : hauteur + écart fluvial WRI Aqueduct (futur − historique, médiane de 4 modèles, 1 km)" + (" ; scénario faible interpolé par le réchauffement." if scn == "faible" else "."))
             continue
+        if k in ("vent", "tempete") and wind_fac and not (user and user.get(k) is not None):
+            f = np.asarray(wind_fac["fac"], float)
+            fs = pattern_scale(f, scn, horizon, baseline)
+            for c in d["rps"].values():
+                out[c] = pd.to_numeric(df[c], errors="coerce").to_numpy(float) * fs
+            notes.append(f"{gr.HAZARDS[k].label} : facteur CMIP6 par point (Severino et al. 2024, SSP5-8.5 2070-2100, {wind_fac.get('case', 'médiane')}), mis à l'échelle par le "
+                         f"réchauffement (hypothèse de proportionnalité) ; médiane des facteurs appliqués ×{float(np.nanmedian(fs)):.3f}.")
+            continue
         if k in ("vent", "tempete") and tc and not (user and user.get(k) is not None):
             lat = pd.to_numeric(df[tc["lat_col"]], errors="coerce").to_numpy(float)
             lo, hi = tc.get("band", (5.0, 30.0))
@@ -169,11 +187,12 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
 
 
 def analyse_future(df: pd.DataFrame, cfg: "gr.Config", scn: str, horizons, baseline: float = 0.0, user: Optional[dict] = None,
-                   submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None, tc: Optional[dict] = None) -> dict:
+                   submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None, tc: Optional[dict] = None,
+                   wind_fac: Optional[dict] = None) -> dict:
     """{horizon: (table d'analyse, notes)} pour un scénario."""
     res = {}
     for h in horizons:
-        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h), tc)
+        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h), tc, wind_fac)
         out, _ = gr.analyse(fut, cfg)
         res[h] = (out, notes)
     return res
