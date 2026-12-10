@@ -127,5 +127,9 @@ class TestSeverino(unittest.TestCase):
         self.assertEqual(sv.decode(puts[sv.CACHE_NAME])["meta"]["n_models"], "2")
 
 
+    def test_zipfile_imported_at_module_level(self):
+        self.assertTrue(hasattr(sv, "zipfile") and hasattr(sv.zipfile, "ZipFile"))      # NameError rencontré en production
+
+
 if __name__ == "__main__":
     unittest.main()
