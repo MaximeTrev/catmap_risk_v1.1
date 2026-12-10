@@ -6993,8 +6993,104 @@ def _pc_gust_block(tab: str = "") -> None:
     _gust_zone_block()
 
 
+def _pc_cds_manifest(kind: str, force: bool = False) -> dict:
+    """Manifeste des facteurs CMIP6 d'un type (mémorisé 2 min)."""
+    import time as _t
+    from catmap import climfactors_cds as cc_
+    ss = st.session_state
+    m = ss.get("pc_cds_" + kind)
+    if m and not force and _t.time() - m["t"] < 120:
+        return m
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    m = {"t": _t.time(), "man": cc_.read_manifest(cache.store, kind), "persistent": cache.persistent}
+    ss["pc_cds_" + kind] = m
+    return m
+
+
+def _pc_status_cds(kind: str) -> tuple:
+    js = jb_.get_job("cmip6_" + kind).state()
+    if js["running"]:
+        return "en cours", f"{js['done']}/{js['total']} requêtes"
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        return "indisponible", "clé Copernicus absente des secrets"
+    files = _pc_cds_manifest(kind)["man"].get("files", {})
+    if len(files) >= 9:
+        return "fait", f"9 fichiers scénario × horizon"
+    return ("fait en partie" if files else "à faire"), (f"{len(files)}/9 fichiers scénario × horizon" if files else "aucun fichier dans le cache durable")
+
+
+@st.fragment(run_every=10)
+def _pc_cds_block(kind: str, tab: str = "") -> None:
+    from catmap import climfactors_cds as cc_
+    ss = st.session_state
+    cfg = cc_.VARIABLES[kind]
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        st.caption("Clé d'API Copernicus absente des secrets (`CDSAPI_KEY`) : précalcul indisponible.")
+        return
+    _help_line("Méthode et limites (CMIP6, Copernicus CDS)",
+               f"**{cfg['label']}.** Pour chaque modèle CMIP6 et chaque cellule d'une grille commune de 1° : moyenne des maxima annuels de la variable journalière sur 20 ans, historique "
+               "1995-2014 puis 2021-2040, 2041-2060 et 2081-2100 pour SSP1-2.6 (faible), SSP2-4.5 (médian) et SSP5-8.5 (fort) ; facteur du modèle = futur / historique ; puis médiane et "
+               "quartiles entre modèles (au moins 5 modèles par cellule). **Hypothèse CatMap** : le facteur est appliqué à toutes les périodes de retour (20 ans ne permettent pas d'estimer "
+               "un changement fiable à T = 100 ans). **Limites** : " + ("cumul journalier, pas d'échelle horaire (les pluies convectives courtes sont sous-estimées)." if kind == "rain" else
+               "vitesse MOYENNE journalière, pas la rafale ; à lire comme un indicateur de tendance.") + " Modèles à grille non régulière ignorés. Une requête par modèle, scénario et période "
+               "(10 par modèle) ; les résultats sont enregistrés aux intervalles choisis et le calcul reprend là où il s'est arrêté.\n\n" + refs_md("cmip6_cds", "ar6_spm"),
+               wide=True, label_style="font-size:.875rem")
+    job = jb_.get_job("cmip6_" + kind)
+    js = job.state()
+    man = _pc_cds_manifest(kind)["man"]
+    if js["running"]:
+        ss["pc_cds_was_" + kind] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} requêtes ({js['errors']} en échec)")
+        gt = jb_.CDS_GATE.snapshot()
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Débit (5 min)", f"{js['rate_min']:.2f} fichiers/min")
+        k2.metric("Débit moyen", f"{js['rate_avg_min']:.2f} fichiers/min")
+        k3.metric("Simultanées (plafond partagé)", f"{gt.get('limit', 1)} (en cours : {gt.get('in_flight', 0)})")
+        eta = js.get("eta_s")
+        k4.metric("Temps restant estimé", "—" if not eta else (f"{eta / 3600:.1f} h" if eta < 48 * 3600 else f"{eta / 86400:.1f} j"))
+        if st.button("Arrêter", key=f"pc_cds_stop_{kind}_{tab}"):
+            job.stop()
+    else:
+        if ss.pop("pc_cds_was_" + kind, False):
+            _pc_cds_manifest(kind, force=True)
+            st.rerun()
+        if man.get("files"):
+            st.success(f"Déjà dans le cache : {len(man['files'])}/9 fichiers (scénario × horizon) ; relancer reprend sans refaire les requêtes déjà enregistrées.")
+        c1, c2, c3, c4 = st.columns(4)
+        s_ = c1.number_input("Sud (°)", -90.0, 90.0, cc_.EUROPE_BOX[0], 1.0, key=f"pc_cds_s_{kind}_{tab}")
+        w_ = c2.number_input("Ouest (°)", -180.0, 180.0, cc_.EUROPE_BOX[1], 1.0, key=f"pc_cds_w_{kind}_{tab}")
+        n_ = c3.number_input("Nord (°)", -90.0, 90.0, cc_.EUROPE_BOX[2], 1.0, key=f"pc_cds_n_{kind}_{tab}")
+        e_ = c4.number_input("Est (°)", -180.0, 180.0, cc_.EUROPE_BOX[3], 1.0, key=f"pc_cds_e_{kind}_{tab}")
+        models = st.multiselect("Modèles CMIP6", list(cc_.DEFAULT_MODELS), default=list(cc_.DEFAULT_MODELS[:12]), key=f"pc_cds_m_{kind}_{tab}")
+        d1, d2 = st.columns(2)
+        workers = int(d1.slider("Requêtes simultanées demandées", 1, 6, 3, key=f"pc_cds_w3_{kind}_{tab}"))
+        save_min = int(d2.select_slider("Enregistrement au moins toutes les (min)", options=[5, 10, 15, 30, 60], value=10, key=f"pc_cds_sv_{kind}_{tab}"))
+        if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_cds_go_{kind}_{tab}", type="primary"):
+            try:
+                cache = gcc.from_secrets(_secrets(), dict(os.environ))
+                if not cache.persistent:
+                    st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
+                elif not models:
+                    st.warning("Choisissez au moins un modèle.")
+                else:
+                    client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+                    area = (float(s_), float(w_), float(n_), float(e_))
+                    if not job.start(lambda j: cc_.run_job(j, cache.store, client, kind, area, tuple(models), workers, save_min * 60.0), total=len(models) * 10):
+                        st.warning("Trop de tâches actives (3 au maximum) ou calcul déjà en cours.")
+                    else:
+                        st.rerun()
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Lancement impossible : {type(e).__name__} : {str(e)[:250]}")
+    if js["lines"]:
+        with st.expander("Journal", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-15:]))
+
+
+
 _PRECOMPUTES = [
     {"label": "Rafale ERA5 par zone (GEV)", "tabs": _PC_TABS, "status": _pc_status_gust, "block": _pc_gust_block},
+    {"label": "Pluie CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("rain"), "block": lambda tab="": _pc_cds_block("rain", tab)},
+    {"label": "Vent CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("wind"), "block": lambda tab="": _pc_cds_block("wind", tab)},
     {"label": "Vent CMIP6 : facteurs climat (Severino)", "tabs": _PC_TABS, "status": _pc_status_sev, "block": _pc_sev_block},
 ]
 
