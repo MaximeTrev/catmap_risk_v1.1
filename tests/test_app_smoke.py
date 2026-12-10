@@ -876,7 +876,7 @@ class TestAppSmoke(unittest.TestCase):
         app._pc_status_gust = lambda: ("en cours", "3/10 mailles")
         app._pc_status_sev = lambda: ("fait", "30 modèles, calculé le 2026-12-10")
         app._PRECOMPUTES[0]["status"], app._PRECOMPUTES[1]["status"] = app._pc_status_gust, app._pc_status_sev
-        app._PRECOMPUTES[0]["block"] = app._PRECOMPUTES[1]["block"] = lambda: None
+        app._PRECOMPUTES[0]["block"] = app._PRECOMPUTES[1]["block"] = lambda tab="": None
         app._precompute_panel("Analyse globale")
         labels = [str(c[1]) for c in st.calls]
         self.assertTrue(any("(en cours)" in x and "(fait)" in x for x in labels), labels[:5])
