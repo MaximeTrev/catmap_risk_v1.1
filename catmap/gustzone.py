@@ -238,7 +238,7 @@ def start(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_
     _STOP.clear()
     gate = None
     if int(workers) > 1:
-        jobs.CDS_GATE.configure(int(workers), reset=True)
+        jobs.CDS_GATE.register("era5_gust_zone", int(workers))
         gate = jobs.CDS_GATE
 
     def work() -> None:
@@ -251,6 +251,7 @@ def start(cells, client, cache, step: int = 5, retry_wait_s: float = 120.0, max_
         except Exception as e:                                           # noqa: BLE001
             _log(f"Erreur : {type(e).__name__}: {str(e)[:300]}")
         finally:
+            jobs.CDS_GATE.unregister("era5_gust_zone")
             with _LOCK:
                 _JOB["running"] = False
 
