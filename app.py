@@ -6940,7 +6940,7 @@ def _pc_status_sev() -> tuple:
 
 
 @st.fragment(run_every=10)
-def _pc_sev_block() -> None:
+def _pc_sev_block(tab: str = "") -> None:
     from catmap import climfactors_severino as sv_
     ss = st.session_state
     st.markdown("**Facteurs de vent CMIP6 (Severino et al. 2024)** : rapport futur/historique du niveau de retour de l'intensité des tempêtes hivernales, par modèle CMIP6 puis médiane et "
@@ -6957,7 +6957,7 @@ def _pc_sev_block() -> None:
         k2.metric("Débit moyen", f"{js['rate_avg_min']:.2f} modèles/min")
         eta = js.get("eta_s")
         k3.metric("Temps restant estimé", "—" if not eta else f"{eta / 60:.0f} min")
-        if st.button("Arrêter", key="pc_sev_stop"):
+        if st.button("Arrêter", key=f"pc_sev_stop_{tab}"):
             job.stop()
     else:
         if ss.pop("pc_sev_was", False):
@@ -6967,7 +6967,7 @@ def _pc_sev_block() -> None:
             meta = m["meta"] or {}
             st.success(f"Déjà calculé : {meta.get('n_models', '?')} modèles, SSP5-8.5, période de retour {meta.get('T', '?')} ans, le {meta.get('built', '?')}. Inutile de relancer sauf pour recalculer.")
         label = "Recalculer" if m["present"] else "Calculer en arrière-plan"
-        if st.button(label, key="pc_sev_go", type=None if m["present"] else "primary"):
+        if st.button(label, key=f"pc_sev_go_{tab}", type=None if m["present"] else "primary"):
             cache = gcc.from_secrets(_secrets(), dict(os.environ))
             if not cache.persistent:
                 st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
@@ -6980,7 +6980,11 @@ def _pc_sev_block() -> None:
             st.code("\n".join(js["lines"][-15:]))
 
 
-def _pc_gust_block() -> None:
+def _pc_gust_block(tab: str = "") -> None:
+    if tab != "Vent & tempête":
+        st.caption("Ce précalcul se lance dans l'onglet « Vent & tempête » (menu « Précalculs disponibles » en haut) : ses réglages de zone n'existent qu'une fois. "
+                   "Son état s'affiche ici.")
+        return
     if not cop.key_present(_secrets(), dict(os.environ)):
         st.caption("Clé d'API Copernicus absente des secrets (`CDSAPI_KEY`) : précalcul indisponible.")
         return
@@ -7010,7 +7014,7 @@ def _precompute_panel(tab: str) -> None:
         for sub, p, s_ in zip(subs, items, stats):
             with sub:
                 st.caption(f"État : {s_[0]}. {s_[1]}.")
-                p["block"]()
+                p["block"](tab)
 
 
 
