@@ -4057,7 +4057,9 @@ def _wind_catalogue_reader():
                     res[key] = {"error": str(e)}
         st.session_state["cop_forms"] = res
     titles = {"timeseries": "ERA5 horaire en série temporelle (vent : toutes rafales, monde)",
-              "storms": "Tempêtes européennes : trajectoires et empreintes de rafales"}
+              "storms": "Tempêtes européennes : trajectoires et empreintes de rafales",
+              "cmip6": "Projections climatiques mondiales CMIP6 (précipitations et vent journaliers)",
+              "cordex": "Projections régionales EURO-CORDEX (précipitations et vent, 0,11°, Europe)"}
     for key, item in (st.session_state.get("cop_forms") or {}).items():
         st.markdown(f"**{titles.get(key, key)}** (`{cop.DATASETS[key]}`)")
         if "error" in item:
