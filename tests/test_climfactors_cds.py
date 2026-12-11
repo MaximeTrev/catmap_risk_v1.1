@@ -25,8 +25,10 @@ def make_dict(years, lat, lon, base, ylen=365, scale=86400.0):
     return {"lat": np.asarray(lat, float), "lon": np.asarray(lon, float), "years": np.repeat(ys, ylen), "values": v}
 
 
-def fake_reader(data, scale=1.0):
-    return {k: (np.asarray(v) if k != "values" else np.asarray(v)) for k, v in __import__("pickle").loads(data).items()}
+def fake_reader(path, scale=1.0, workdir=None):
+    d = __import__("pickle").loads(open(path, "rb").read())
+    for yr in sorted(set(d["years"].tolist())):
+        yield int(yr), d["values"][d["years"] == yr].max(axis=0).astype(np.float32), d["lat"], d["lon"]
 
 
 def make_nc(years, lat, lon, base, calendar="noleap", ylen=365, tname="time"):
@@ -72,36 +74,53 @@ class TestPieces(unittest.TestCase):
         self.assertNotIn("data_format", cc.build_request("x", "e", "m", 2000, 2001, (0, 0, 1, 1), variant=2))
 
     @unittest.skipUnless(HAVE_H5, "h5py absent de cet environnement : lecture NetCDF non testée ici")
-    def test_read_annual_max_and_regrid(self):
+    def test_iter_year_maxima_streaming(self):
+        import tempfile
+        from pathlib import Path
         raw = make_nc(range(1995, 2015), [40.0, 41.0, 42.0], [0.0, 1.0, 2.0], base=2.0 / 86400)
-        d = cc.read_netcdf(raw, 86400.0)
-        am = cc.annual_max_mean(d, 1995, 2014)
-        self.assertTrue(np.allclose(am, 2.0))
-        z = io.BytesIO()
-        with zipfile.ZipFile(z, "w") as zf:
-            zf.writestr("a.nc", raw)
-        self.assertEqual(cc.read_netcdf(z.getvalue())["values"].shape[0], 20 * 365)
-        g = cc.regrid(d["lat"], d["lon"], am, np.array([40.0, 41.5, 60.0]), np.array([0.5, 5.0]))
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "a.nc"
+            f.write_bytes(raw)
+            out = list(cc.iter_year_maxima([f], 86400.0, chunk_days=50))
+            self.assertEqual([o[0] for o in out], list(range(1995, 2015)))
+            self.assertTrue(np.allclose(out[0][1], 2.0))
+            z = Path(t) / "a.zip"
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("x.nc", raw)
+            files = cc.netcdf_files(z, Path(t) / "w")
+            self.assertEqual(len(files), 1)
+
+    def test_regrid(self):
+        la, lo = np.array([40.0, 41.0, 42.0]), np.array([0.0, 1.0, 2.0])
+        g = cc.regrid(la, lo, np.full((3, 3), 2.0), np.array([40.0, 41.5, 60.0]), np.array([0.5, 5.0]))
         self.assertAlmostEqual(g[1, 0], 2.0)
         self.assertTrue(np.isnan(g[2, 0]) and np.isnan(g[0, 1]))
-        short = make_nc(range(2000, 2005), [40.0, 41.0], [0.0, 1.0], base=1.0)
-        self.assertTrue(np.isnan(cc.annual_max_mean(cc.read_netcdf(short), 2000, 2004)).all())
+
+    def test_bands_blocks_tasks(self):
+        self.assertEqual(cc.bands((-90, -180, 90, 180), 60.0), [(-90.0, -30.0, False), (-30.0, 30.0, False), (30.0, 90.0, True)])
+        self.assertEqual(len(cc.bands((30, -30, 75, 45), 60.0)), 1)
+        self.assertEqual(cc.blocks(2021, 2040, 5)[-1], (2036, 2040))
+        t = cc.make_tasks(["m"], (30, -30, 75, 45), 5, 60.0)
+        self.assertEqual(len(t), 4 + 3 * 3 * 4)
+        self.assertEqual(len({cc.task_id(x) for x in t}), len(t))
 
     def test_build_outputs_needs_min_models(self):
         glat, glon = np.array([40.0, 41.0]), np.array([0.0])
         parts = {}
         for i in range(6):
-            parts[f"H__m{i}"] = np.array([10.0, 10.0])
+            parts[f"P__m{i}__hist__0"] = np.array([[200.0, 200.0], [20.0, 20.0]])           # moyenne 10
             for scn in cc.SCENARIO_EXP:
                 for h in cc.HORIZON_YEARS:
-                    parts[f"F__m{i}__{scn}__{h}"] = np.array([11.0, 12.0 + i])
+                    parts[f"P__m{i}__{scn}__{h}"] = np.array([[20 * 11.0, 20 * (12.0 + i)], [20.0, 20.0]])
         outs, man = cc.build_outputs(parts, "rain", glat, glon)
         self.assertEqual(len(outs), 9)
         d = cc.sv.decode(outs["rain_cmip6/cmip6_fort_2080.npz"])
         self.assertAlmostEqual(float(d["median"][0]), 1.1)
         self.assertEqual(man["files"]["fort_2080"]["n_models"], 6)
-        few = {k: v for k, v in parts.items() if k.endswith(("m0", "m1")) or "__m0__" in k or "__m1__" in k}
+        few = {k: v for k, v in parts.items() if "__m0__" in k or "__m1__" in k}
         self.assertEqual(cc.build_outputs(few, "rain", glat, glon)[0], {})
+        short = {k: (np.array([[1.0, 1.0], [5.0, 5.0]]) if k.startswith("P__m0__hist") else v) for k, v in parts.items()}
+        self.assertEqual(len(cc.build_outputs(short, "rain", glat, glon, min_models=6)[0]), 0)    # moins de 15 années pour un modèle
 
 
 class FakeStore:
@@ -127,7 +146,9 @@ class FakeClient:
             raise RuntimeError("boom")
         y0 = int(req["year"][0])
         amp = 1.0 if req["experiment"] == "historical" else 1.2
-        raw = __import__("pickle").dumps(make_dict(range(y0, y0 + 20), [30.0, 50.0, 75.0], [-30.0, 0.0, 45.0], base=amp * 10 / 86400))
+        n = int(req["year"][-1]) - y0 + 1
+        la = list(np.arange(req["area"][2], req["area"][0] + 1e-9, 5.0))
+        raw = __import__("pickle").dumps(make_dict(range(y0, y0 + n), la, [-30.0, 0.0, 45.0], base=amp * 10 / 86400, ylen=300))
         open(target, "wb").write(raw)
         return target
 
@@ -146,7 +167,7 @@ class TestJob(unittest.TestCase):
         models = list(cc.DEFAULT_MODELS[:5])
         c = FakeClient()
         job, store = self.run_it(c, models)
-        self.assertEqual(len(c.reqs), 5 * 10)
+        self.assertEqual(len(c.reqs), 5 * 40)
         self.assertIn("rain_cmip6/cmip6_fort_2080.npz", store.d)
         self.assertIn("rain_cmip6/manifest.json", store.d)
         d = cc.sv.decode(store.d["rain_cmip6/cmip6_median_2050.npz"])
@@ -160,8 +181,32 @@ class TestJob(unittest.TestCase):
         models = list(cc.DEFAULT_MODELS[:5])
         c = FakeClient(fail=lambda r: r["model"] == models[0])
         job, store = self.run_it(c, models)
-        self.assertEqual(job.state()["errors"], 10)
+        self.assertEqual(job.state()["errors"], 40)
         self.assertEqual(cc.build_outputs(cc.decode_parts(store.d["rain_cmip6/parts.npz"]), "rain", np.array([40.0]), np.array([0.0]))[0], {})   # 4 modèles < 5
+
+    def test_bands_do_not_double_count(self):
+        jobs.REGISTRY.clear()
+        job = jobs.get_job("cmip6_rain")
+        store = FakeStore()
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            cc.run_job(job, store, FakeClient(), "rain", area=(-60, -30, 60, 45), models=list(cc.DEFAULT_MODELS[:5]), workers=2, save_every_s=0, form=FORM,
+                       sleep=lambda s: None, tmp_dir=t, reader=fake_reader, band_deg=60.0)
+        d = cc.sv.decode(store.d["rain_cmip6/cmip6_fort_2080.npz"])
+        ok = np.isfinite(d["median"])
+        self.assertGreater(ok.sum(), 100)
+        self.assertTrue(np.allclose(d["median"][ok], 1.2))                # un double comptage ou une bande manquante fausserait la moyenne ou le nombre d'années
+        parts = cc.decode_parts(store.d["rain_cmip6/parts.npz"])
+        cnt = parts["P__access_cm2__hist__0"][1]
+        self.assertTrue(set(np.unique(cnt[cnt > 0]).tolist()) <= {20.0})
+
+    def test_old_parts_format_refused(self):
+        store = FakeStore()
+        store.d["rain_cmip6/parts.npz"] = cc.encode_parts({"H__m": np.zeros(3)})
+        c = FakeClient()
+        job, _ = self.run_it(c, list(cc.DEFAULT_MODELS[:1]), store=store)
+        self.assertEqual(c.reqs, [])
+        self.assertTrue(any("Ancien format" in l for l in job.state()["lines"]))
 
     def test_licence_error_stops_immediately(self):
         c = FakeClient()
