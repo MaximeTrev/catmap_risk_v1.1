@@ -120,6 +120,9 @@ REFS = {
     "cmip6_cds": ["Eyring, V., et al. (2016). Overview of the Coupled Model Intercomparison Project Phase 6 (CMIP6) experimental design and organization. *Geoscientific Model "
                   "Development*, 9, 1937–1958. Données : Copernicus Climate Change Service, « CMIP6 climate projections » (jeu `projections-cmip6`), Climate Data Store. "
                   "Scénarios SSP : O'Neill, B., et al. (2016), *Geoscientific Model Development*, 9, 3461–3482. Références citées de mémoire (références complètes non reconsultées ici)."],
+    "cordex_cds": ["Jacob, D., et al. (2014). EURO-CORDEX: new high-resolution climate change projections for European impact research. *Regional Environmental Change*, 14, 563–578. "
+                   "Données : Copernicus Climate Change Service, « CORDEX regional climate model data on single levels » (jeu `projections-cordex-domains-single-levels`), Climate Data Store. "
+                   "Référence citée de mémoire (article non reconsulté ici)."],
     "knutson_tc": ["Knutson, T., et al. (2020). Tropical cyclones and climate change assessment, Part II: Projected response to anthropogenic warming. *Bulletin of the "
                    "American Meteorological Society*, 101(3) (à +2 °C : part des cyclones de catégories 4-5 en hausse, vent maximal en hausse d'environ 5 %, "
                    "précipitations en hausse d'environ 14 % ; fréquence incertaine). Résumé consulté, article complet non consulté."],
