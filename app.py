@@ -7110,10 +7110,110 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
 
 
 
+def _pc_cordex_manifest(kind: str, force: bool = False) -> dict:
+    import time as _t
+    from catmap import climfactors_cordex as cx_
+    ss = st.session_state
+    m = ss.get("pc_cx_" + kind)
+    if m and not force and _t.time() - m["t"] < 120:
+        return m
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    m = {"t": _t.time(), "man": cx_.read_manifest(cache.store, kind)}
+    ss["pc_cx_" + kind] = m
+    return m
+
+
+def _pc_status_cordex(kind: str) -> tuple:
+    js = jb_.get_job("cordex_" + kind).state()
+    if js["running"]:
+        return "en cours", f"{js['done']}/{js['total']} requêtes"
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        return "indisponible", "clé Copernicus absente des secrets"
+    files = _pc_cordex_manifest(kind)["man"].get("files", {})
+    if len(files) >= 9:
+        return "fait", "9 fichiers scénario × horizon"
+    return ("fait en partie" if files else "à faire"), (f"{len(files)}/9 fichiers scénario × horizon" if files else "aucun fichier dans le cache durable")
+
+
+@st.fragment(run_every=10)
+def _pc_cordex_block(kind: str, tab: str = "") -> None:
+    from catmap import climfactors_cordex as cx_
+    ss = st.session_state
+    cfg = cx_.VARIABLES[kind]
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        st.caption("Clé d'API Copernicus absente des secrets (`CDSAPI_KEY`) : précalcul indisponible.")
+        return
+    _help_line("Méthode et limites (EURO-CORDEX, Copernicus CDS)",
+               f"**{cfg['label']}.** Domaine Europe, 0,11° (environ 12 km), journalier. Pour chaque couple modèle global × modèle régional (couples réellement disponibles d'après les contraintes du CDS) : "
+               "moyenne des maxima annuels sur 20 ans, historique 1986-2005 (l'historique EURO-CORDEX s'arrête en 2005) puis 2021-2040, 2041-2060, 2081-2100 pour RCP2.6 (faible), RCP4.5 (médian) et "
+               "RCP8.5 (fort) ; facteur = futur / historique ; médiane et quartiles entre couples (au moins 5), sur une grille de 1° (moyenne des mailles de 0,11°). **Hypothèse CatMap** : facteur appliqué "
+               "à toutes les périodes de retour. **Limites** : Europe seulement ; RCP (générations CMIP5) et non SSP ; beaucoup de couples n'existent que pour RCP8.5 (moins de couples pour RCP2.6 et RCP4.5) ; "
+               + ("cumul journalier." if kind == "rain" else "vitesse MOYENNE journalière, pas la rafale.") + " Requêtes découpées en blocs de quelques années ; gardez une boîte modeste "
+               "(le domaine entier pèse plusieurs Go par bloc). Le calcul reprend là où il s'est arrêté.\n\n" + refs_md("cordex_cds", "ar6_spm"), wide=True, label_style="font-size:.875rem")
+    job = jb_.get_job("cordex_" + kind)
+    js = job.state()
+    man = _pc_cordex_manifest(kind)["man"]
+    if js["running"]:
+        ss["pc_cx_was_" + kind] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} requêtes ({js['errors']} en échec)")
+        gt = jb_.CDS_GATE.snapshot()
+        eta = js.get("eta_s")
+        k1, k2 = st.columns(2)
+        k1.metric("Débit sur 5 min (fichiers/min)", f"{js['rate_min']:.2f}")
+        k2.metric("Débit moyen (fichiers/min)", f"{js['rate_avg_min']:.2f}")
+        k3, k4 = st.columns(2)
+        k3.metric("Requêtes simultanées (plafond partagé)", f"{gt.get('limit', 1)} (en cours : {gt.get('in_flight', 0)})")
+        k4.metric("Temps restant estimé", "—" if not eta else (f"{eta / 3600:.1f} h" if eta < 48 * 3600 else f"{eta / 86400:.1f} j"))
+        if st.button("Arrêter", key=f"pc_cx_stop_{kind}_{tab}"):
+            job.stop()
+    else:
+        if ss.pop("pc_cx_was_" + kind, False):
+            _pc_cordex_manifest(kind, force=True)
+            st.rerun()
+        if man.get("files"):
+            st.success(f"Déjà dans le cache : {len(man['files'])}/9 fichiers (scénario × horizon) ; relancer reprend sans refaire les requêtes déjà enregistrées.")
+        c1, c2, c3, c4 = st.columns(4)
+        b = cx_.DEFAULT_BOX
+        s_ = c1.number_input("Sud (°)", -90.0, 90.0, b[0], 1.0, key=f"pc_cx_s_{kind}_{tab}")
+        w_ = c2.number_input("Ouest (°)", -180.0, 180.0, b[1], 1.0, key=f"pc_cx_w_{kind}_{tab}")
+        n_ = c3.number_input("Nord (°)", -90.0, 90.0, b[2], 1.0, key=f"pc_cx_n_{kind}_{tab}")
+        e_ = c4.number_input("Est (°)", -180.0, 180.0, b[3], 1.0, key=f"pc_cx_e_{kind}_{tab}")
+        labels = [cx_.label(g, r) for g, r, _m, _e in cx_.pairs(kind)]
+        sel = st.multiselect("Couples modèle global ~ modèle régional (vide = tous)", labels, default=[], key=f"pc_cx_m_{kind}_{tab}")
+        d1, d2, d3 = st.columns(3)
+        workers = int(d1.slider("Requêtes simultanées demandées", 1, 6, 3, key=f"pc_cx_w3_{kind}_{tab}"))
+        blk = int(d2.slider("Années par requête", 2, 10, 5, key=f"pc_cx_blk_{kind}_{tab}"))
+        save_min = int(d3.select_slider("Enregistrement au moins toutes les (min)", options=[5, 10, 15, 30, 60], value=10, key=f"pc_cx_sv_{kind}_{tab}"))
+        n_req = len(cx_.make_tasks(kind, set(sel) if sel else None, blk))
+        st.caption(f"{n_req} requête(s) prévue(s) pour cette sélection (environ 80 s chacune, à diviser par le nombre de requêtes simultanées).")
+        if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_cx_go_{kind}_{tab}", type="primary"):
+            try:
+                cache = gcc.from_secrets(_secrets(), dict(os.environ))
+                if not cache.persistent:
+                    st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
+                elif not (float(s_) < float(n_) and float(w_) < float(e_)):
+                    st.warning("Boîte invalide : il faut sud < nord et ouest < est.")
+                else:
+                    client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+                    area = (float(s_), float(w_), float(n_), float(e_))
+                    if not job.start(lambda j: cx_.run_job(j, cache.store, client, kind, area, tuple(sel) or None, workers, save_min * 60.0, blk), total=n_req):
+                        st.warning("Trop de tâches actives (3 au maximum) ou calcul déjà en cours.")
+                    else:
+                        st.rerun()
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Lancement impossible : {type(e).__name__} : {str(e)[:250]}")
+    if js["lines"]:
+        with st.expander("Journal", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-15:]))
+
+
+
 _PRECOMPUTES = [
     {"label": "Rafale ERA5 par zone (GEV)", "tabs": _PC_TABS, "status": _pc_status_gust, "block": _pc_gust_block},
     {"label": "Pluie CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("rain"), "block": lambda tab="": _pc_cds_block("rain", tab)},
     {"label": "Vent CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("wind"), "block": lambda tab="": _pc_cds_block("wind", tab)},
+    {"label": "Pluie EURO-CORDEX (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cordex("rain"), "block": lambda tab="": _pc_cordex_block("rain", tab)},
+    {"label": "Vent EURO-CORDEX (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cordex("wind"), "block": lambda tab="": _pc_cordex_block("wind", tab)},
     {"label": "Vent CMIP6 : facteurs climat (Severino)", "tabs": _PC_TABS, "status": _pc_status_sev, "block": _pc_sev_block},
 ]
 
