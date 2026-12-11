@@ -161,6 +161,17 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
             notes.append("Débordement : hauteur + écart fluvial WRI Aqueduct (futur − historique, médiane de 4 modèles, 1 km)" + (" ; scénario faible interpolé par le réchauffement." if scn == "faible" else "."))
             continue
         if k in ("vent", "tempete") and wind_fac and not (user and user.get(k) is not None):
+            if "by_sh" in wind_fac:                         # facteurs calculés directement pour ce scénario et cet horizon (CMIP6 ou EURO-CORDEX via le CDS)
+                fs = wind_fac["by_sh"].get((scn, horizon))
+                if fs is None:
+                    notes.append(f"{gr.HAZARDS[k].label} : facteur {wind_fac.get('source', '')} absent pour ce scénario et cet horizon : non modifié.")
+                    continue
+                fs = np.asarray(fs, float)
+                for c in d["rps"].values():
+                    out[c] = pd.to_numeric(df[c], errors="coerce").to_numpy(float) * fs
+                notes.append(f"{gr.HAZARDS[k].label} : facteur {wind_fac.get('source', '')} par point ({wind_fac.get('case', 'médiane')}), calculé sur la vitesse moyenne journalière maximale annuelle "
+                             f"et appliqué aux rafales (hypothèse CatMap) ; médiane des facteurs appliqués ×{float(np.nanmedian(fs)):.3f}.")
+                continue
             f = np.asarray(wind_fac["fac"], float)
             fs = pattern_scale(f, scn, horizon, baseline)
             for c in d["rps"].values():
