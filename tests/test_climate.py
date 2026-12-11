@@ -89,3 +89,12 @@ def test_pattern_scale_and_wind_factor():
     assert np.allclose(out["vent_RP50_gust"], [33.0, 27.0]) and "Severino" in notes[0]
     usr, _ = cl.future_frame(df, "fort", 2080, user={"vent": 1.0}, wind_fac={"fac": f})
     assert np.allclose(usr["vent_RP50_gust"], 30.0)
+
+
+def test_wind_factor_by_scenario_horizon():
+    df = pd.DataFrame({"vent_RP50_gust": [30.0, 30.0]})
+    wf = {"by_sh": {("fort", 2080): np.array([1.1, 0.9])}, "source": "CMIP6 (CDS)", "case": "médiane"}
+    out, notes = cl.future_frame(df, "fort", 2080, wind_fac=wf)
+    assert np.allclose(out["vent_RP50_gust"], [33.0, 27.0]) and "CMIP6 (CDS)" in notes[0]
+    out2, notes2 = cl.future_frame(df, "faible", 2030, wind_fac=wf)
+    assert np.allclose(out2["vent_RP50_gust"], 30.0) and "absent" in notes2[0]
