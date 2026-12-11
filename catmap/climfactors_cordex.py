@@ -226,53 +226,6 @@ def bin_regrid(lat2d, lon2d, fields, glat, glon, step: float = cc.STEP_DEG) -> n
     return out.reshape(f.shape[0], len(glat), len(glon))
 
 
-def read_annual_max(data: bytes, scale: float = 1.0) -> dict:
-    """{lat2d, lon2d, years, maxima (années, Y, X)} : maximum annuel de chaque année complète (≥ 300 jours) d'un NetCDF4 (ou zip) à latitudes/longitudes 2D."""
-    import h5py
-    import io
-    import zipfile
-    blobs = []
-    if data[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            blobs = [z.read(n) for n in sorted(z.namelist()) if n.lower().endswith((".nc", ".nc4"))]
-    else:
-        blobs = [data]
-    if not blobs:
-        raise ValueError("aucun fichier NetCDF dans la réponse.")
-    yrs_all, mx_all, la2, lo2 = [], [], None, None
-    for b in blobs:
-        try:
-            f = h5py.File(io.BytesIO(b), "r")
-        except OSError as e:
-            raise ValueError("fichier NetCDF classique (non HDF5) non lisible : bibliothèque h5py requise.") from e
-        with f:
-            names = {k.lower(): k for k in f.keys()}
-            la = np.asarray(f[names.get("lat", names.get("latitude"))][...], float)
-            lo = np.asarray(f[names.get("lon", names.get("longitude"))][...], float)
-            tn = f[names["time"]]
-            yrs = cc.years_of(tn[...], cc._attr(tn, "units"), cc._attr(tn, "calendar", "standard"))
-            var = next((k for k, d in f.items() if getattr(d, "ndim", 0) == 3 and "bnds" not in k and "bounds" not in k), None)
-            if var is None:
-                raise ValueError("variable à 3 dimensions introuvable.")
-            if la.ndim == 1 and lo.ndim == 1:
-                lo, la = np.meshgrid(lo, la)
-            v = np.asarray(f[var][...], float)
-            fill = f[var].attrs.get("_FillValue", f[var].attrs.get("missing_value", None))
-            if fill is not None:
-                v = np.where(np.isclose(v, float(np.ravel(fill)[0])), np.nan, v)
-            v = np.where(np.abs(v) > 1e15, np.nan, v) * scale
-            for y in np.unique(yrs):
-                sel = yrs == y
-                if sel.sum() >= 300:
-                    with np.errstate(all="ignore"):
-                        mx_all.append(np.nanmax(v[sel], axis=0))
-                    yrs_all.append(int(y))
-            la2, lo2 = la, lo
-    if not yrs_all:
-        raise ValueError("aucune année complète dans la réponse.")
-    return {"lat2d": la2, "lon2d": lo2, "years": np.array(yrs_all), "maxima": np.stack(mx_all)}
-
-
 # ----------------------------------------------------------------------------- cache et agrégation
 def _key(*a) -> str:
     return "__".join(str(x) for x in a)
@@ -432,13 +385,28 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
 
     def do(task) -> None:
         pl, g, r, m, exp, a, b = task
-        data = cc._retrieve_task(client, lambda v: build_request(cfg["cds"], exp, g, r, m, a, b, area, v), tmp_dir / f"cordex_{kind}_{pl}_{exp}_{a}.nc", job, gate, nap, dataset=DATASET)
-        if data is None:
+        import shutil
+        tmpf = tmp_dir / f"cordex_{kind}_{pl}_{exp}_{a}.nc"
+        workdir = tmp_dir / f"x_cordex_{kind}_{pl}_{exp}_{a}"
+        path = cc._retrieve_task(client, lambda v: build_request(cfg["cds"], exp, g, r, m, a, b, area, v), tmpf, job, gate, nap, dataset=DATASET)
+        if path is None:
             return
-        d = (reader or read_annual_max)(data, cfg["scale"])
-        fields = bin_regrid(d["lat2d"], d["lon2d"], d["maxima"], glat, glon).reshape(len(d["years"]), -1)
+        ys, rows = [], []
+        try:
+            for yr, mx, la, lo in (reader or cc.read_year_maxima)(path, cfg["scale"], workdir):
+                if not (a <= yr <= b):
+                    continue
+                if np.ndim(la) == 1 and np.ndim(lo) == 1:
+                    lo, la = np.meshgrid(lo, la)
+                rows.append(bin_regrid(la, lo, np.asarray(mx)[None], glat, glon)[0].ravel())
+                ys.append(yr)
+        finally:
+            Path(path).unlink(missing_ok=True)
+            shutil.rmtree(workdir, ignore_errors=True)
+        if not ys:
+            raise ValueError("aucune année complète dans la réponse.")
         with lock:
-            parts[_key("A", pl, exp, a)] = encode_block(d["years"], fields).astype(np.float32)
+            parts[_key("A", pl, exp, a)] = encode_block(ys, np.stack(rows)).astype(np.float32)
             st["done"] += 1
             st["dirty"] = True
         job.progress(done=st["done"], completed=1)
