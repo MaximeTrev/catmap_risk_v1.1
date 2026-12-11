@@ -7052,8 +7052,8 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
                "1995-2014 puis 2021-2040, 2041-2060 et 2081-2100 pour SSP1-2.6 (faible), SSP2-4.5 (médian) et SSP5-8.5 (fort) ; facteur du modèle = futur / historique ; puis médiane et "
                "quartiles entre modèles (au moins 5 modèles par cellule). **Hypothèse CatMap** : le facteur est appliqué à toutes les périodes de retour (20 ans ne permettent pas d'estimer "
                "un changement fiable à T = 100 ans). **Limites** : " + ("cumul journalier, pas d'échelle horaire (les pluies convectives courtes sont sous-estimées)." if kind == "rain" else
-               "vitesse MOYENNE journalière, pas la rafale ; à lire comme un indicateur de tendance.") + " Modèles à grille non régulière ignorés. Une requête par modèle, scénario et période "
-               "(10 par modèle) ; les résultats sont enregistrés aux intervalles choisis et le calcul reprend là où il s'est arrêté.\n\n" + refs_md("cmip6_cds", "ar6_spm"),
+               "vitesse MOYENNE journalière, pas la rafale ; à lire comme un indicateur de tendance.") + " Modèles à grille non régulière ignorés. Une requête par modèle, expérience, bloc d'années "
+               "et bande de latitude, lue année par année depuis le disque ; les sommes sont cumulées par période, enregistrées aux intervalles choisis, et le calcul reprend là où il s'est arrêté.\n\n" + refs_md("cmip6_cds", "ar6_spm"),
                wide=True, label_style="font-size:.875rem")
     job = jb_.get_job("cmip6_" + kind)
     js = job.state()
@@ -7086,6 +7086,12 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
         d1, d2 = st.columns(2)
         workers = int(d1.slider("Requêtes simultanées demandées", 1, 6, 3, key=f"pc_cds_w3_{kind}_{tab}"))
         save_min = int(d2.select_slider("Enregistrement au moins toutes les (min)", options=[5, 10, 15, 30, 60], value=10, key=f"pc_cds_sv_{kind}_{tab}"))
+        d3, d4 = st.columns(2)
+        blk = int(d3.slider("Années par requête", 2, 10, 5, key=f"pc_cds_blk_{kind}_{tab}"))
+        band = float(d4.select_slider("Bandes de latitude (°)", options=[15, 30, 45, 60, 90, 180], value=60, key=f"pc_cds_band_{kind}_{tab}"))
+        n_req = len(cc_.make_tasks(models, (float(s_), float(w_), float(n_), float(e_)), blk, band)) if models else 0
+        st.caption(f"{n_req} requête(s) prévue(s) (environ 80 s chacune, à diviser par le nombre de requêtes simultanées). Le fichier est lu année par année depuis le disque : la mémoire reste bornée. "
+                   "Des requêtes plus petites (moins d'années, bandes plus étroites) évitent un refus du CDS pour taille excessive, au prix de plus de requêtes.")
         if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_cds_go_{kind}_{tab}", type="primary"):
             try:
                 cache = gcc.from_secrets(_secrets(), dict(os.environ))
@@ -7098,7 +7104,7 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
                 else:
                     client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
                     area = (float(s_), float(w_), float(n_), float(e_))
-                    if not job.start(lambda j: cc_.run_job(j, cache.store, client, kind, area, tuple(models), workers, save_min * 60.0), total=len(models) * 10):
+                    if not job.start(lambda j: cc_.run_job(j, cache.store, client, kind, area, tuple(models), workers, save_min * 60.0, block_years=blk, band_deg=band), total=n_req):
                         st.warning("Trop de tâches actives (3 au maximum) ou calcul déjà en cours.")
                     else:
                         st.rerun()
@@ -7239,6 +7245,47 @@ def _precompute_panel(tab: str) -> None:
 
 
 
+def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str) -> Optional[dict]:
+    """Facteurs de vent CMIP6 ou EURO-CORDEX (précalcul CDS) par scénario et horizon, lus dans le cache durable (mémorisés 5 min). Renvoie {by_sh, case, source} ou None."""
+    import time as _t
+    from catmap import climfactors_cds as cc_
+    from catmap import climfactors_cordex as cx_
+    from catmap import climfactors_severino as sv_
+    mod = cc_ if src == "cmip6" else cx_
+    name = "CMIP6 (CDS)" if src == "cmip6" else "EURO-CORDEX (CDS)"
+    case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=f"gl_{src}_case")
+    case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
+    ss = st.session_state
+    memo = ss.get("gl_cds_wf_" + src)
+    if not memo or _t.time() - memo["t"] > 300:
+        cache = gcc.from_secrets(_secrets(), dict(os.environ))
+        files = {}
+        for scn in mod.SCENARIO_EXP:
+            for h in mod.HORIZON_YEARS:
+                try:
+                    raw = cache.store.get(mod.file_name("wind", scn, h))
+                    if raw:
+                        files[(scn, h)] = sv_.decode(raw)
+                except Exception:                                    # noqa: BLE001
+                    pass
+        memo = {"t": _t.time(), "files": files}
+        ss["gl_cds_wf_" + src] = memo
+    files = memo["files"]
+    if not files:
+        st.caption(f"Facteurs {name} absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (sous-onglet « Vent {'CMIP6' if src == 'cmip6' else 'EURO-CORDEX'} (CDS) »). "
+                   "Sans eux, vent et tempête restent inchangés.")
+        return None
+    lat = pd.to_numeric(base[lat_c], errors="coerce").to_numpy(float)
+    lon = pd.to_numeric(base[lon_c], errors="coerce").to_numpy(float)
+    by_sh = {k: sv_.factor_at_points(v, lat, lon, case) for k, v in files.items()}
+    cov = max((int(np.sum(f != 1.0)) for f in by_sh.values()), default=0)
+    n_mod = max((int(v.get("meta", {}).get("n_models", 0) or 0) for v in files.values()), default=0)
+    st.caption(f"Facteurs {name} : {len(files)}/9 fichiers scénario × horizon dans le cache ({n_mod} modèles au plus) ; {cov}/{len(base)} point(s) couverts, les autres restent inchangés. "
+               "Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap).")
+    return {"by_sh": by_sh, "case": case_lbl.lower(), "source": name}
+
+
+
 def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: str) -> dict:
     """Réglages du changement climatique de l'Analyse globale. Renvoie le contexte utilisé par le radar."""
     base = got["base"]
@@ -7269,10 +7316,10 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         wmode = _radio_help("Vent et tempête", "Aucun facteur par défaut : le signe du changement des tempêtes en Europe n'est pas robuste (Severino et al. 2024). « Facteur saisi » : multiplicateur "
                             "global de la rafale à période de retour fixe. « Cyclones tropicaux » : vent maximal environ +5 % à +2 °C (fourchette 1 à 10 %), ramené à un coefficient par °C "
                             "(hypothèse de linéarité CatMap) et appliqué aux points dont la latitude absolue est dans la bande choisie (hypothèse CatMap, non sourcée). Les rafales ERA5 ne "
-                            "représentent pas bien les cyclones : à lire avec prudence. « Europe : facteurs CMIP6 » : rapport futur/historique du niveau de retour de l'intensité de tempête hivernale, calculé par modèle "
+                            "représentent pas bien les cyclones : à lire avec prudence. « Monde : CMIP6 (CDS) » et « Europe : EURO-CORDEX (CDS) » : facteurs précalculés (menu Précalculs) par scénario et horizon sur la vitesse MOYENNE journalière maximale annuelle, appliqués aux rafales par hypothèse ; CMIP6 = mondial, 1° (SSP, ~100 km natifs), EURO-CORDEX = Europe, 12 km natifs, RCP (CMIP5), moins de couples pour RCP2.6 et 4.5 : le premier est plus homogène, le second plus fin sur le relief. « Europe : facteurs CMIP6 » : rapport futur/historique du niveau de retour de l'intensité de tempête hivernale, calculé par modèle "
                             "(loi de Gumbel, moments L, maxima par saison) sur les données de Severino et al. (2024), puis médiane et quartiles entre modèles ; SSP5-8.5 2070-2100, ramené aux autres "
                             "scénarios et horizons par proportionnalité au réchauffement (hypothèse CatMap) ; dispersion forte, signe non robuste partout.\n\n" + refs_md("severino_wind", "severino_data", "knutson_tc"),
-                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)", "Europe : facteurs CMIP6 (Severino et al. 2024)"], horizontal=True, key="gl_wmode")
+                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)", "Europe : facteurs CMIP6 (Severino et al. 2024)", "Monde : CMIP6 (CDS, vent moyen journalier)", "Europe : EURO-CORDEX (CDS, vent moyen journalier)"], horizontal=True, key="gl_wmode")
         if wmode == "Facteur saisi":
             wf = st.number_input("Facteur sur la rafale à période de retour fixe ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf")
             user_f = {k: float(wf) for k in wind_keys}
@@ -7282,8 +7329,10 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
             hi_ = float(w2.number_input("Latitude absolue max (°)", min_value=0.0, max_value=60.0, value=30.0, step=1.0, key="gl_tc_hi"))
             case_ = w3.selectbox("Cas", ["central", "bas", "haut"], key="gl_tc_case")
             tc_cfg = {"lat_col": lat_c, "band": (lo_, hi_), "case": case_}
-        elif wmode.startswith("Europe"):
+        elif wmode.startswith("Europe : facteurs"):
             wind_fac = _gl_severino_factors(base, lat_c, lon_c)
+        elif wmode.startswith("Monde") or wmode.startswith("Europe : EURO"):
+            wind_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6" if wmode.startswith("Monde") else "cordex")
     has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
     aq = st.session_state.get("gl_aq_res")
     aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(base))
