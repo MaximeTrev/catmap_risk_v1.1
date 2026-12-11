@@ -269,7 +269,7 @@ def build_outputs(parts: dict, kind: str, glat, glon, models_used: Optional[list
 
 
 # ----------------------------------------------------------------------------- calcul
-def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retries: int = 12, retry_wait_s: float = 90.0) -> Optional[bytes]:
+def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retries: int = 12, retry_wait_s: float = 90.0, dataset: str = DATASET) -> Optional[bytes]:
     """Une requête CDS avec porte partagée, variantes de requête et reprise si file pleine. None si abandon ou arrêt."""
     variant = 0
     for attempt in range(max_retries):
@@ -278,7 +278,7 @@ def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retr
         if gate is not None and not gate.acquire(job.stop_event):
             return None
         try:
-            data = wind._retrieve(client, DATASET, req_fn(variant), tmp)
+            data = wind._retrieve(client, dataset, req_fn(variant), tmp)
             if gate is not None:
                 gate.success()
             return data
