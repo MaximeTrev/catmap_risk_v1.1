@@ -119,21 +119,50 @@ def years_of(time_vals, units: str, calendar: str = "standard") -> np.ndarray:
     return (base + t.astype("timedelta64[D]")).astype("datetime64[Y]").astype(int) + 1970
 
 
-def read_netcdf(data: bytes, scale: float = 1.0) -> dict:
-    """{lat, lon, years, values (temps, lat, lon, multiplié par ``scale``)} depuis un NetCDF4 ou une archive zip de NetCDF4 (concaténés selon le temps)."""
-    import h5py
-    blobs = []
-    if data[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            blobs = [z.read(n) for n in sorted(z.namelist()) if n.lower().endswith((".nc", ".nc4"))]
-    else:
-        blobs = [data]
-    if not blobs:
+def retrieve_file(client, dataset: str, request: dict, tmp: Path) -> Path:
+    """Télécharge la réponse du CDS dans un fichier du disque (sans la charger en mémoire) et renvoie son chemin ; l'appelant le supprime."""
+    tmp = Path(tmp)
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        out = client.retrieve(dataset, request, str(tmp))
+        path = Path(str(out)) if out is not None and Path(str(out)).exists() else tmp
+        if not path.exists() or path.stat().st_size == 0:
+            raise wind.WindError("réponse vide.")
+        return path
+    except wind.WindError:
+        tmp.unlink(missing_ok=True)
+        raise
+    except Exception as e:                                       # noqa: BLE001
+        tmp.unlink(missing_ok=True)
+        raise wind.WindError(f"{type(e).__name__}: {str(e)[:900]}") from e
+
+
+def netcdf_files(path: Path, workdir: Path) -> list:
+    """Chemins des NetCDF de la réponse : le fichier lui-même, ou ceux extraits (sur disque) d'une archive zip."""
+    path = Path(path)
+    with open(path, "rb") as f:
+        magic = f.read(2)
+    if magic != b"PK":
+        return [path]
+    out = []
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path) as z:
+        for n in sorted(z.namelist()):
+            if n.lower().endswith((".nc", ".nc4")):
+                out.append(Path(z.extract(n, workdir)))
+    if not out:
         raise ValueError("aucun fichier NetCDF dans la réponse.")
-    parts = []
-    for b in blobs:
+    return out
+
+
+def iter_year_maxima(files, scale: float = 1.0, chunk_days: int = 92, min_days: int = 300):
+    """Pour chaque année complète des fichiers NetCDF4 : (année, maximum annuel 2D (float32), lat, lon). Lecture par tranches de ``chunk_days`` jours : la mémoire
+    reste de l'ordre d'une tranche. ``lat``/``lon`` sont 1D (grille régulière) ou 2D (grille tournée)."""
+    import h5py
+    for fp in files:
         try:
-            f = h5py.File(io.BytesIO(b), "r")
+            f = h5py.File(str(fp), "r")
         except OSError as e:
             raise ValueError("fichier NetCDF classique (non HDF5) non lisible : bibliothèque h5py requise.") from e
         with f:
@@ -142,31 +171,34 @@ def read_netcdf(data: bytes, scale: float = 1.0) -> dict:
             lo = np.asarray(f[names.get("lon", names.get("longitude"))][...], float)
             tn = f[names["time"]]
             yrs = years_of(tn[...], _attr(tn, "units"), _attr(tn, "calendar", "standard"))
-            var = next((k for k, d in f.items() if getattr(d, "ndim", 0) == 3 and not k.endswith("_bnds") and "bnds" not in k and "bounds" not in k), None)
-            if var is None or la.ndim != 1 or lo.ndim != 1:
-                raise ValueError("grille non régulière ou variable introuvable.")
-            v = np.asarray(f[var][...], float)
-            fill = f[var].attrs.get("_FillValue", f[var].attrs.get("missing_value", None))
-            if fill is not None:
-                v = np.where(np.isclose(v, float(np.ravel(fill)[0])), np.nan, v)
-            v = np.where(np.abs(v) > 1e15, np.nan, v)
-            parts.append((la, lo, yrs, v * scale))
-    la, lo = parts[0][0], parts[0][1]
-    return {"lat": la, "lon": lo, "years": np.concatenate([p[2] for p in parts]), "values": np.concatenate([p[3] for p in parts], axis=0)}
+            var = next((k for k, d in f.items() if getattr(d, "ndim", 0) == 3 and "bnds" not in k and "bounds" not in k), None)
+            if var is None:
+                raise ValueError("variable à 3 dimensions introuvable.")
+            ds = f[var]
+            fill = ds.attrs.get("_FillValue", ds.attrs.get("missing_value", None))
+            fillv = float(np.ravel(fill)[0]) if fill is not None else None
+            for y in np.unique(yrs):
+                idx = np.where(yrs == y)[0]
+                if len(idx) < min_days:
+                    continue
+                mx = None
+                for a in range(int(idx[0]), int(idx[-1]) + 1, chunk_days):
+                    b = min(a + chunk_days, int(idx[-1]) + 1)
+                    v = np.asarray(ds[a:b], np.float32)
+                    if fillv is not None:
+                        v[np.isclose(v, fillv)] = np.nan
+                    v[np.abs(v) > 1e15] = np.nan
+                    with np.errstate(all="ignore"):
+                        m = np.nanmax(v, axis=0)
+                    mx = m if mx is None else np.fmax(mx, m)
+                if scale != 1.0:
+                    mx = mx * np.float32(scale)
+                yield int(y), mx, la, lo
 
 
-def annual_max_mean(d: dict, y0: int, y1: int, min_years: int = 15) -> np.ndarray:
-    """Moyenne (sur les années) du maximum annuel, par cellule (lat, lon) ; NaN si moins de ``min_years`` années disponibles."""
-    ys = d["years"]
-    mx = []
-    for y in range(int(y0), int(y1) + 1):
-        sel = ys == y
-        if sel.sum() >= 300:
-            with np.errstate(all="ignore"):
-                mx.append(np.nanmax(d["values"][sel], axis=0))
-    if len(mx) < min_years:
-        return np.full(d["values"].shape[1:], np.nan)
-    return np.nanmean(np.stack(mx), axis=0)
+def read_year_maxima(path: Path, scale: float, workdir: Path):
+    """Générateur ``iter_year_maxima`` sur la réponse (fichier ou zip) ; les fichiers extraits sont supprimés ensuite par l'appelant."""
+    return iter_year_maxima(netcdf_files(path, workdir), scale)
 
 
 def regrid(lat, lon, field, glat, glon) -> np.ndarray:
@@ -209,7 +241,7 @@ def _key(*a) -> str:
 
 def encode_parts(parts: dict) -> bytes:
     buf = io.BytesIO()
-    np.savez_compressed(buf, **{k: np.asarray(v, np.float32) for k, v in parts.items()})
+    np.savez_compressed(buf, **{k: (np.asarray(v, np.float32) if np.asarray(v).dtype.kind == "f" else np.asarray(v)) for k, v in parts.items()})
     return buf.getvalue()
 
 
@@ -240,23 +272,41 @@ def read_manifest(store, kind: str) -> dict:
         return {}
 
 
+MIN_YEARS = 15
+
+
+def _period_key(model: str, scn: Optional[str], h: Optional[int]) -> str:
+    return _key("P", model, scn or "hist", h or 0)
+
+
+def _mean_of(parts: dict, key: str) -> Optional[np.ndarray]:
+    """Moyenne des maxima annuels = somme / nombre d'années, par cellule ; NaN si moins de MIN_YEARS années."""
+    a = parts.get(key)
+    if a is None:
+        return None
+    a = np.asarray(a, float)
+    with np.errstate(all="ignore"):
+        return np.where(a[1] >= MIN_YEARS, a[0] / a[1], np.nan)
+
+
 def build_outputs(parts: dict, kind: str, glat, glon, models_used: Optional[list] = None, min_models: int = MIN_MODELS) -> tuple:
     """Fichiers agrégés (un par scénario et horizon ayant au moins ``min_models`` modèles) et manifeste."""
     cfg = VARIABLES[kind]
     gl = np.repeat(glat, len(glon))
     go = np.tile(glon, len(glat))
-    models = sorted({k.split("__")[1] for k in parts if k.startswith("H__")})
+    models = sorted({k.split("__")[1] for k in parts if k.startswith("P__") and k.split("__")[2] == "hist"})
     outs, man = {}, {}
+    hist = {m: _mean_of(parts, _period_key(m, None, None)) for m in models}
     for scn in SCENARIO_EXP:
         for h in HORIZON_YEARS:
             facs, used = [], []
             for m in models:
-                hk, fk = _key("H", m), _key("F", m, scn, h)
-                if hk in parts and fk in parts:
-                    hist, fut = np.asarray(parts[hk], float), np.asarray(parts[fk], float)
-                    with np.errstate(all="ignore"):
-                        facs.append(np.where(hist >= cfg["min_hist"], fut / hist, np.nan))
-                    used.append(m)
+                fut = _mean_of(parts, _period_key(m, scn, h))
+                if hist[m] is None or fut is None or not np.isfinite(fut).any() or not np.isfinite(hist[m]).any():
+                    continue
+                with np.errstate(all="ignore"):
+                    facs.append(np.where(hist[m] >= cfg["min_hist"], fut / hist[m], np.nan))
+                used.append(m)
             if len(facs) >= min_models:
                 agg = sv.aggregate(facs, gl, go)
                 meta = {"source": "CMIP6, Copernicus CDS projections-cmip6", "variable": kind, "scenario": SCENARIO_EXP[scn], "horizon": h,
@@ -269,8 +319,39 @@ def build_outputs(parts: dict, kind: str, glat, glon, models_used: Optional[list
 
 
 # ----------------------------------------------------------------------------- calcul
-def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retries: int = 12, retry_wait_s: float = 90.0, dataset: str = DATASET) -> Optional[bytes]:
-    """Une requête CDS avec porte partagée, variantes de requête et reprise si file pleine. None si abandon ou arrêt."""
+def bands(area, band_deg: float) -> list:
+    """Découpe la boîte en bandes de latitude (sud, nord, dernière) pour limiter la taille de chaque requête."""
+    s, _w, n, _e = (float(v) for v in area)
+    bd = max(5.0, float(band_deg))
+    edges = list(np.arange(s, n, bd)) + [n]
+    return [(float(edges[i]), float(edges[i + 1]), i == len(edges) - 2) for i in range(len(edges) - 1)]
+
+
+def blocks(y0: int, y1: int, size: int) -> list:
+    return [(a, min(a + int(size) - 1, int(y1))) for a in range(int(y0), int(y1) + 1, int(size))]
+
+
+def make_tasks(models, area, block_years: int = 5, band_deg: float = 60.0) -> list:
+    """[(modèle, scénario|None, horizon|None, expérience, an_début, an_fin, bande)] ; l'historique est partagé par les trois scénarios."""
+    out = []
+    for m in models:
+        for bd in bands(area, band_deg):
+            for a, b in blocks(HIST_YEARS[0], HIST_YEARS[1], block_years):
+                out.append((m, None, None, "historical", a, b, bd))
+            for scn, exp in SCENARIO_EXP.items():
+                for h, (y0, y1) in HORIZON_YEARS.items():
+                    for a, b in blocks(y0, y1, block_years):
+                        out.append((m, scn, h, exp, a, b, bd))
+    return out
+
+
+def task_id(t) -> str:
+    m, scn, h, exp, a, b, bd = t
+    return f"{m}|{exp}|{a}|{b}|{bd[0]:g}|{bd[1]:g}"
+
+
+def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retries: int = 12, retry_wait_s: float = 90.0, dataset: str = DATASET) -> Optional[Path]:
+    """Une requête CDS avec porte partagée, variantes de requête et reprise si file pleine ; renvoie le chemin du fichier téléchargé. None si abandon ou arrêt."""
     variant = 0
     for attempt in range(max_retries):
         if job.stopping:
@@ -278,10 +359,10 @@ def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retr
         if gate is not None and not gate.acquire(job.stop_event):
             return None
         try:
-            data = wind._retrieve(client, dataset, req_fn(variant), tmp)
+            path = retrieve_file(client, dataset, req_fn(variant), tmp)
             if gate is not None:
                 gate.success()
-            return data
+            return path
         except wind.WindError as e:
             msg = str(e)
             if _LICENCE.search(msg):
@@ -303,8 +384,11 @@ def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retr
 
 
 def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODELS, workers: int = 3, save_every_s: float = 600.0,
-            form=None, sleep: Optional[Callable] = None, tmp_dir: Optional[Path] = None, reader: Optional[Callable] = None) -> None:
-    """Calcul d'arrière-plan reprenable. ``job`` : ``jobs.Job`` ; ``store`` : cache durable (get/put) ; ``client`` : client CDS."""
+            form=None, sleep: Optional[Callable] = None, tmp_dir: Optional[Path] = None, reader: Optional[Callable] = None,
+            block_years: int = 5, band_deg: float = 60.0) -> None:
+    """Calcul d'arrière-plan reprenable, en flux (mémoire bornée) : une requête par modèle, expérience, bloc d'années et bande de latitude ; les sommes de maxima annuels
+    sont cumulées par période. ``job`` : ``jobs.Job`` ; ``store`` : cache durable (get/put) ; ``client`` : client CDS."""
+    import shutil
     cfg = VARIABLES[kind]
     nap = sleep or (lambda s: job.stop_event.wait(s))
     tmp_dir = Path(tmp_dir or wind.CACHE_DIR)
@@ -330,59 +414,81 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
                 f"{[float(x) for x in area]}. Reprenez avec la même boîte, ou supprimez {parts_name(kind)} dans le dépôt de cache pour repartir de zéro. Calcul non lancé.")
         return
     parts["BOX"] = np.asarray(area, np.float32)
-    tasks = []
-    for m in models:
-        if _key("H", m) not in parts:
-            tasks.append(("H", m, None, None))
-        for scn in SCENARIO_EXP:
-            for h in HORIZON_YEARS:
-                if _key("F", m, scn, h) not in parts:
-                    tasks.append(("F", m, scn, h))
-    total_all = len(models) * (1 + len(SCENARIO_EXP) * len(HORIZON_YEARS))
+    if any(k.startswith(("H__", "F__")) for k in parts):
+        job.log("Ancien format de reprise détecté (versions précédentes) : supprimez " + parts_name(kind) + " dans le dépôt de cache, puis relancez. Calcul non lancé.")
+        return
+    done_ids = set(str(x) for x in parts.get("DONE", np.array([], dtype="<U1")).tolist()) if "DONE" in parts else set()
+    all_tasks = make_tasks(models, area, block_years, band_deg)
+    todo = [t for t in all_tasks if task_id(t) not in done_ids]
+    total_all = len(all_tasks)
     job.s["total"] = total_all
-    job.progress(done=total_all - len(tasks), skipped=total_all - len(tasks))
-    job.log(f"{len(models)} modèle(s), {len(tasks)} requête(s) à faire ({total_all - len(tasks)} déjà en cache), {int(workers)} simultanée(s) demandée(s), "
-            f"grille {len(glat)}×{len(glon)} à {STEP_DEG:g}°.")
+    job.progress(done=total_all - len(todo), skipped=total_all - len(todo))
+    job.log(f"{len(models)} modèle(s), {len(todo)} requête(s) à faire ({total_all - len(todo)} déjà en cache), blocs de {block_years} an(s), bandes de {band_deg:g}° de latitude, "
+            f"{int(workers)} simultanée(s) demandée(s), grille {len(glat)}×{len(glon)} à {STEP_DEG:g}°.")
+    if not todo:
+        return
     gate = None
     if int(workers) > 1:
         jobs.CDS_GATE.register(f"cmip6_{kind}", int(workers))
         gate = jobs.CDS_GATE
     lock = threading.Lock()
-    st = {"done": total_all - len(tasks), "errors": 0, "last": time.time(), "dirty": False}
+    st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False}
     import queue
     qq: "queue.Queue" = queue.Queue()
-    for t in tasks:
+    for t in todo:
         qq.put(t)
 
     def flush(final: bool = False) -> None:
         with lock:
             snap = dict(parts)
+            snap["DONE"] = np.array(sorted(done_ids) or [""])
             dirty = st["dirty"]
             st["dirty"], st["last"] = False, time.time()
         if not dirty and not final:
             return
         try:
-            store.put(parts_name(kind), encode_parts(snap), f"CMIP6 {kind} : reprise ({len(snap)} tableaux)")
+            store.put(parts_name(kind), encode_parts(snap), f"CMIP6 {kind} : reprise ({len(done_ids)} requêtes)")
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"CMIP6 {kind} : {name}")
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"CMIP6 {kind} : manifeste")
-            job.log(f"Cache enregistré ({len(snap)} tableaux, {len(outs)} fichier(s) de facteurs).")
+            job.log(f"Cache enregistré ({len(done_ids)} requêtes, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
             job.log(f"Enregistrement impossible : {type(e).__name__}: {str(e)[:200]}")
 
     def do(task) -> None:
-        typ, m, scn, h = task
-        y0, y1 = HIST_YEARS if typ == "H" else HORIZON_YEARS[h]
-        exp = "historical" if typ == "H" else SCENARIO_EXP[scn]
-        label = f"{m} {exp} {y0}-{y1}"
-        data = _retrieve_task(client, lambda v: build_request(var, exp, m, y0, y1, area, v), tmp_dir / f"cmip6_{kind}_{m}_{exp}_{y0}.nc", job, gate, nap)
-        if data is None:
+        m, scn, h, exp, a, b, bd = task
+        sb, nb, last = bd
+        req_area = (max(-90.0, sb - 1.0), area[1], min(90.0, nb + 1.0), area[3])
+        label = f"{m} {exp} {a}-{b} [{sb:g}…{nb:g}°N]"
+        tmpf = tmp_dir / f"cmip6_{kind}_{m}_{exp}_{a}_{sb:g}.nc"
+        workdir = tmp_dir / f"x_{kind}_{m}_{exp}_{a}_{sb:g}"
+        path = _retrieve_task(client, lambda v: build_request(var, exp, m, a, b, req_area, v), tmpf, job, gate, nap)
+        if path is None:
             return
-        d = (reader or read_netcdf)(data, cfg["scale"])
-        field = regrid(d["lat"], d["lon"], annual_max_mean(d, y0, y1), glat, glon)
+        try:
+            rows = (glat >= sb) & ((glat < nb) | (last & (glat <= nb + 1e-9)))
+            s_sum = np.zeros((len(glat), len(glon)))
+            s_cnt = np.zeros((len(glat), len(glon)))
+            for yr, mx, la, lo in (reader or read_year_maxima)(path, cfg["scale"], workdir):
+                if not (a <= yr <= b):
+                    continue
+                if np.ndim(la) != 1 or np.ndim(lo) != 1:
+                    raise ValueError("grille non régulière : modèle ignoré.")
+                fld = regrid(la, lo, mx, glat, glon)
+                fld[~rows] = np.nan
+                ok = np.isfinite(fld)
+                s_sum[ok] += fld[ok]
+                s_cnt[ok] += 1
+        finally:
+            Path(path).unlink(missing_ok=True)
+            shutil.rmtree(workdir, ignore_errors=True)
+        key = _period_key(m, scn, h)
         with lock:
-            parts[_key("H", m) if typ == "H" else _key("F", m, scn, h)] = field.ravel()
+            cur = parts.get(key)
+            add = np.stack([s_sum.ravel(), s_cnt.ravel()]).astype(np.float32)
+            parts[key] = add if cur is None else (np.asarray(cur, np.float32) + add)
+            done_ids.add(task_id(task))
             st["done"] += 1
             st["dirty"] = True
         job.progress(done=st["done"], completed=1)
@@ -405,7 +511,7 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
                 with lock:
                     st["errors"] += 1
                 job.progress(errors=st["errors"])
-                job.log(f"Échec {t[1]} {t[2] or 'historique'} {t[3] or ''} : {type(e).__name__}: {str(e)[:250]}")
+                job.log(f"Échec {t[0]} {t[3]} {t[4]}-{t[5]} : {type(e).__name__}: {str(e)[:250]}")
             if save_every_s and time.time() - st["last"] >= save_every_s:
                 flush()
 
