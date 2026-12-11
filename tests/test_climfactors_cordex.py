@@ -27,8 +27,10 @@ def fake_field(y0, y1, base):
     return {"lat2d": la, "lon2d": lo, "years": ys, "maxima": np.full((len(ys),) + la.shape, base)}
 
 
-def fake_reader(data, scale=1.0):
-    return pickle.loads(data)
+def fake_reader(path, scale=1.0, workdir=None):
+    d = pickle.loads(open(path, "rb").read())
+    for i, y in enumerate(d["years"]):
+        yield int(y), d["maxima"][i].astype(np.float32), d["lat2d"], d["lon2d"]
 
 
 class FakeClient:
