@@ -7027,6 +7027,46 @@ def _pc_cds_manifest(kind: str, force: bool = False) -> dict:
     return m
 
 
+def _pc_status_text(man: dict) -> tuple:
+    files, prog = man.get("files", {}), man.get("progress")
+    if prog and prog.get("complete") and len(files) >= 9:
+        return "fait", f"{prog['done']}/{prog['total']} requêtes, 9 fichiers scénario × horizon"
+    if prog:
+        return "partiel", f"{prog['done']}/{prog['total']} requêtes enregistrées, {len(files)}/9 fichiers"
+    if files:
+        return "à vérifier", f"{len(files)}/9 fichiers, avancement inconnu"
+    return "à faire", "aucun fichier dans le cache durable"
+
+
+def _pc_progress_ui(man: dict, key: str, checker) -> None:
+    """Avancement réel d'un précalcul CDS : les fichiers de facteurs sont reconstruits à chaque enregistrement, donc un lot de 9 fichiers peut être partiel."""
+    files = man.get("files", {})
+    prog = man.get("progress")
+    if not files and not prog:
+        return
+    if prog:
+        pc = 100.0 * prog["done"] / max(1, prog["total"])
+        txt = f"{prog['done']}/{prog['total']} requêtes enregistrées ({pc:.0f} %), {len(files)}/9 fichiers de facteurs construits."
+        (st.success if prog.get("complete") else st.warning)(txt + (" Calcul complet." if prog.get("complete") else " Calcul PARTIEL : les fichiers existent mais n'utilisent que les requêtes faites ; relancez avec les mêmes réglages pour compléter."))
+    else:
+        st.warning(f"{len(files)}/9 fichiers de facteurs dans le cache, avancement inconnu (manifeste d'une ancienne version) : cliquez sur « Vérifier l'avancement » avec les réglages utilisés.")
+    st.session_state[key + "_chk"] = checker
+
+
+def _pc_report_show(rep: dict) -> None:
+    if not rep["has_parts"]:
+        st.warning("Aucun cache de reprise (parts.npz) dans le dépôt de cache.")
+        return
+    if not rep["box_ok"]:
+        st.error("La boîte saisie ne correspond pas à celle du cache de reprise : remettez la boîte utilisée au lancement.")
+    st.write(f"{rep['done']} / {rep['total']} requêtes enregistrées pour ces réglages.")
+    if rep["missing_by_model"]:
+        rows = [{"Modèle": m, "Requêtes manquantes": len(v), "Exemples": ", ".join(v[:3])} for m, v in sorted(rep["missing_by_model"].items())]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    else:
+        st.success("Rien ne manque : toutes les années de tous les modèles sont dans le cache.")
+
+
 def _pc_status_cds(kind: str) -> tuple:
     js = jb_.get_job("cmip6_" + kind).state()
     if js["running"]:
@@ -7034,9 +7074,7 @@ def _pc_status_cds(kind: str) -> tuple:
     if not cop.key_present(_secrets(), dict(os.environ)):
         return "indisponible", "clé Copernicus absente des secrets"
     files = _pc_cds_manifest(kind)["man"].get("files", {})
-    if len(files) >= 9:
-        return "fait", f"9 fichiers scénario × horizon"
-    return ("fait en partie" if files else "à faire"), (f"{len(files)}/9 fichiers scénario × horizon" if files else "aucun fichier dans le cache durable")
+    return _pc_status_text(_pc_cds_manifest(kind)["man"])
 
 
 @st.fragment(run_every=10)
@@ -7075,8 +7113,7 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
         if ss.pop("pc_cds_was_" + kind, False):
             _pc_cds_manifest(kind, force=True)
             st.rerun()
-        if man.get("files"):
-            st.success(f"Déjà dans le cache : {len(man['files'])}/9 fichiers (scénario × horizon) ; relancer reprend sans refaire les requêtes déjà enregistrées.")
+        _pc_progress_ui(man, f"pc_cds_{kind}_{tab}", None)
         c1, c2, c3, c4 = st.columns(4)
         s_ = c1.number_input("Sud (°)", -90.0, 90.0, cc_.EUROPE_BOX[0], 1.0, key=f"pc_cds_s_{kind}_{tab}")
         w_ = c2.number_input("Ouest (°)", -180.0, 180.0, cc_.EUROPE_BOX[1], 1.0, key=f"pc_cds_w_{kind}_{tab}")
@@ -7092,6 +7129,11 @@ def _pc_cds_block(kind: str, tab: str = "") -> None:
         n_req = len(cc_.make_tasks(models, (float(s_), float(w_), float(n_), float(e_)), blk, band)) if models else 0
         st.caption(f"{n_req} requête(s) prévue(s) (environ 80 s chacune, à diviser par le nombre de requêtes simultanées). Le fichier est lu année par année depuis le disque : la mémoire reste bornée. "
                    "Des requêtes plus petites (moins d'années, bandes plus étroites) évitent un refus du CDS pour taille excessive, au prix de plus de requêtes.")
+        if st.button("Vérifier l'avancement (lit le cache de reprise)", key=f"pc_cds_chk_{kind}_{tab}"):
+            try:
+                _pc_report_show(cc_.progress_report(gcc.from_secrets(_secrets(), dict(os.environ)).store, kind, (float(s_), float(w_), float(n_), float(e_)), tuple(models), blk, band))
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Vérification impossible : {type(e).__name__} : {str(e)[:200]}")
         if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_cds_go_{kind}_{tab}", type="primary"):
             try:
                 cache = gcc.from_secrets(_secrets(), dict(os.environ))
@@ -7135,10 +7177,7 @@ def _pc_status_cordex(kind: str) -> tuple:
         return "en cours", f"{js['done']}/{js['total']} requêtes"
     if not cop.key_present(_secrets(), dict(os.environ)):
         return "indisponible", "clé Copernicus absente des secrets"
-    files = _pc_cordex_manifest(kind)["man"].get("files", {})
-    if len(files) >= 9:
-        return "fait", "9 fichiers scénario × horizon"
-    return ("fait en partie" if files else "à faire"), (f"{len(files)}/9 fichiers scénario × horizon" if files else "aucun fichier dans le cache durable")
+    return _pc_status_text(_pc_cordex_manifest(kind)["man"])
 
 
 @st.fragment(run_every=10)
@@ -7176,8 +7215,7 @@ def _pc_cordex_block(kind: str, tab: str = "") -> None:
         if ss.pop("pc_cx_was_" + kind, False):
             _pc_cordex_manifest(kind, force=True)
             st.rerun()
-        if man.get("files"):
-            st.success(f"Déjà dans le cache : {len(man['files'])}/9 fichiers (scénario × horizon) ; relancer reprend sans refaire les requêtes déjà enregistrées.")
+        _pc_progress_ui(man, f"pc_cx_{kind}_{tab}", None)
         c1, c2, c3, c4 = st.columns(4)
         b = cx_.DEFAULT_BOX
         s_ = c1.number_input("Sud (°)", -90.0, 90.0, b[0], 1.0, key=f"pc_cx_s_{kind}_{tab}")
@@ -7192,6 +7230,11 @@ def _pc_cordex_block(kind: str, tab: str = "") -> None:
         save_min = int(d3.select_slider("Enregistrement au moins toutes les (min)", options=[5, 10, 15, 30, 60], value=10, key=f"pc_cx_sv_{kind}_{tab}"))
         n_req = len(cx_.make_tasks(kind, set(sel) if sel else None, blk))
         st.caption(f"{n_req} requête(s) prévue(s) pour cette sélection (environ 80 s chacune, à diviser par le nombre de requêtes simultanées).")
+        if st.button("Vérifier l'avancement (lit le cache de reprise)", key=f"pc_cx_chk_{kind}_{tab}"):
+            try:
+                _pc_report_show(cx_.progress_report(gcc.from_secrets(_secrets(), dict(os.environ)).store, kind, (float(s_), float(w_), float(n_), float(e_)), set(sel) if sel else None, blk))
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Vérification impossible : {type(e).__name__} : {str(e)[:200]}")
         if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_cx_go_{kind}_{tab}", type="primary"):
             try:
                 cache = gcc.from_secrets(_secrets(), dict(os.environ))
@@ -7245,43 +7288,50 @@ def _precompute_panel(tab: str) -> None:
 
 
 
-def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str) -> Optional[dict]:
-    """Facteurs de vent CMIP6 ou EURO-CORDEX (précalcul CDS) par scénario et horizon, lus dans le cache durable (mémorisés 5 min). Renvoie {by_sh, case, source} ou None."""
+def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str, kind: str = "wind") -> Optional[dict]:
+    """Facteurs de vent (``kind="wind"``) ou de pluie (``kind="rain"``) CMIP6 ou EURO-CORDEX (précalcul CDS) par scénario et horizon, lus dans le cache durable (mémorisés 5 min). Renvoie {by_sh, case, source} ou None."""
     import time as _t
     from catmap import climfactors_cds as cc_
     from catmap import climfactors_cordex as cx_
     from catmap import climfactors_severino as sv_
     mod = cc_ if src == "cmip6" else cx_
     name = "CMIP6 (CDS)" if src == "cmip6" else "EURO-CORDEX (CDS)"
-    case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=f"gl_{src}_case")
+    case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=f"gl_{src}_{kind}_case")
     case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
     ss = st.session_state
-    memo = ss.get("gl_cds_wf_" + src)
+    memo = ss.get(f"gl_cds_wf_{kind}_{src}")
     if not memo or _t.time() - memo["t"] > 300:
         cache = gcc.from_secrets(_secrets(), dict(os.environ))
         files = {}
         for scn in mod.SCENARIO_EXP:
             for h in mod.HORIZON_YEARS:
                 try:
-                    raw = cache.store.get(mod.file_name("wind", scn, h))
+                    raw = cache.store.get(mod.file_name(kind, scn, h))
                     if raw:
                         files[(scn, h)] = sv_.decode(raw)
                 except Exception:                                    # noqa: BLE001
                     pass
         memo = {"t": _t.time(), "files": files}
-        ss["gl_cds_wf_" + src] = memo
+        ss[f"gl_cds_wf_{kind}_{src}"] = memo
     files = memo["files"]
     if not files:
-        st.caption(f"Facteurs {name} absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (sous-onglet « Vent {'CMIP6' if src == 'cmip6' else 'EURO-CORDEX'} (CDS) »). "
-                   "Sans eux, vent et tempête restent inchangés.")
+        st.caption(f"Facteurs {name} absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (sous-onglet « {'Vent' if kind == 'wind' else 'Pluie'} {'CMIP6' if src == 'cmip6' else 'EURO-CORDEX'} (CDS) »). "
+                   + ("Sans eux, vent et tempête restent inchangés." if kind == "wind" else "Sans eux, la pluie reçoit le facteur théorique AR6."))
         return None
     lat = pd.to_numeric(base[lat_c], errors="coerce").to_numpy(float)
     lon = pd.to_numeric(base[lon_c], errors="coerce").to_numpy(float)
+    try:
+        _pg = mod.read_manifest(gcc.from_secrets(_secrets(), dict(os.environ)).store, kind).get("progress")
+        if _pg and not _pg.get("complete"):
+            st.warning(f"Facteurs {name} PARTIELS : {_pg['done']}/{_pg['total']} requêtes enregistrées (des années ou des modèles manquent encore). Terminez le précalcul avant de vous fier aux valeurs.")
+    except Exception:                                                # noqa: BLE001
+        pass
     by_sh = {k: sv_.factor_at_points(v, lat, lon, case) for k, v in files.items()}
     cov = max((int(np.sum(f != 1.0)) for f in by_sh.values()), default=0)
     n_mod = max((int(v.get("meta", {}).get("n_models", 0) or 0) for v in files.values()), default=0)
     st.caption(f"Facteurs {name} : {len(files)}/9 fichiers scénario × horizon dans le cache ({n_mod} modèles au plus) ; {cov}/{len(base)} point(s) couverts, les autres restent inchangés. "
-               "Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap).")
+               ("Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap)." if kind == "wind"
+                else "Le facteur porte sur le maximum annuel de pluie journalière, appliqué à toutes les périodes de retour (hypothèse CatMap)."))
     return {"by_sh": by_sh, "case": case_lbl.lower(), "source": name}
 
 
@@ -7296,7 +7346,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                "hauteur de la carte JRC, borné à 0 (hypothèse CatMap : un écart grossier appliqué à une carte plus fine). Pour les deux, le scénario faible n'existe pas dans Aqueduct : il est "
                "interpolé par le réchauffement entre l'historique et RCP4.5 (hypothèse CatMap). **Séisme** : facteur 1. **Vent, tempête** : aucun facteur par défaut (signe du changement non "
                "robuste en Europe, dispersion entre modèles) ; vous pouvez saisir un facteur ou appliquer le facteur des cyclones tropicaux (Knutson et al. 2020) dans une bande de latitude. "
-               "**Grêle, RGA, ruissellement** : non modifiés pour l'instant. Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n"
+               "**Pluie extrême** : +7 % par °C (AR6) ou facteurs CMIP6 / EURO-CORDEX par point (voir le choix « Pluie extrême »). **Grêle, RGA, ruissellement** : non modifiés pour l'instant. Le réchauffement déjà présent dans l'historique doit être renseigné (0 par défaut : l'effet est alors majoré).\n\n"
                + cl_.REF_NOTE + "\n\n" + refs_md("ar6_spm", "aqueduct_flood", "severino_wind", "severino_data", "knutson_tc", "gee"), wide=True, label_style="font-size:.875rem")
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -7318,7 +7368,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         else:
             baseline = {"p1995": 0.85, "p2011": 1.09}[_bl_ch]
     scn_shown = [k for k in shown if k in cl_.SCENARIOS]
-    user_f, tc_cfg, wind_fac = {}, None, None
+    user_f, tc_cfg, wind_fac, rain_fac = {}, None, None, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
     if scn_shown and wind_keys:
         wmode = _radio_help("Vent et tempête", "Aucun facteur par défaut : le signe du changement des tempêtes en Europe n'est pas robuste (Severino et al. 2024). « Facteur saisi » : multiplicateur "
@@ -7341,6 +7391,17 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
             wind_fac = _gl_severino_factors(base, lat_c, lon_c)
         elif wmode.startswith("Monde") or wmode.startswith("Europe : EURO"):
             wind_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6" if wmode.startswith("Monde") else "cordex")
+    if scn_shown and "pluie" in summ["aleas"]:
+        rmode = _radio_help("Pluie extrême", "« Théorique » : les cumuls à période de retour fixe augmentent de 7 % par °C de réchauffement additionnel (GIEC AR6 WG1 B.2.4, relation de "
+                            "Clausius-Clapeyron ; même facteur partout et pour toutes les durées, hypothèse CatMap). « Monde : CMIP6 (CDS) » et « Europe : EURO-CORDEX (CDS) » : facteur par "
+                            "point, rapport futur/historique de la moyenne des maxima annuels de pluie journalière, médiane des modèles (menu Précalculs ; CMIP6 mondial, 1°, "
+                            "SSP ; EURO-CORDEX Europe, RCP, plus fin). Le facteur est supposé valable pour toutes les périodes de retour (hypothèse CatMap). Sans fichier dans le cache, "
+                            "le facteur théorique s'applique. « Inchangée » : aucun effet du climat.\n\n" + refs_md("ar6_spm", "cmip6_cds", "cordex_cds"),
+                            ["Théorique (+7 %/°C, AR6)", "Monde : CMIP6 (CDS)", "Europe : EURO-CORDEX (CDS)", "Inchangée"], horizontal=True, key="gl_rmode")
+        if rmode == "Inchangée":
+            user_f["pluie"] = 1.0
+        elif rmode.startswith("Monde") or rmode.startswith("Europe"):
+            rain_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6" if rmode.startswith("Monde") else "cordex", "rain")
     has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
     aq = st.session_state.get("gl_aq_res")
     aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(base))
@@ -7362,7 +7423,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         have = aq_ok and (hsel in aq["data"]["coast"] or hsel in aq["data"]["river"])
         if not have:
             st.caption(f"Valeurs futures Aqueduct non lues pour {hsel} : submersion et débordement restent à leur valeur actuelle dans les courbes des scénarios.")
-    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg, "wf": wind_fac,
+    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg, "wf": wind_fac, "rf": rain_fac,
             "aq": aq["data"]["coast"] if aq_ok else None, "rv": aq["data"]["river"] if aq_ok else None}
 
 
@@ -7395,7 +7456,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
     if "hist" in ctx["shown"]:
         outs["hist"] = out_t
     for sc_ in ctx["scn"]:
-        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"))[ctx["h"]]
+        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"))[ctx["h"]]
         outs[sc_] = o_
         notes += nt
     if not outs:
@@ -7465,7 +7526,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
         if "hist" in ctx["shown"]:
             outs_e["hist"] = gr_.analyse(base, cfg_e)[0]
         for sc_ in ctx["scn"]:
-            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"))[ctx["h"]][0]
+            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"))[ctx["h"]][0]
         import plotly.graph_objects as go
         for t in tags:
             recs = []
