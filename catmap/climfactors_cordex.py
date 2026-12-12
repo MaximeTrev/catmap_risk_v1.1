@@ -332,6 +332,19 @@ def make_tasks(kind: str, selection: Optional[set], block_years: int) -> list:
     return tasks
 
 
+def progress_report(store, kind: str, area, selection=None, block_years: int = 5) -> dict:
+    """Comparaison du cache de reprise avec les requêtes prévues : ``{done, total, missing_by_model, box_ok}``."""
+    parts = cc.decode_parts(store.get(parts_name(kind)))
+    miss: dict = {}
+    tasks = make_tasks(kind, set(selection) if selection else None, block_years)
+    for t in tasks:
+        if _key("A", t[0], t[4], t[5]) not in parts:
+            miss.setdefault(t[0], []).append(f"{t[4]} {t[5]}-{t[6]}")
+    box = parts.get("BOX")
+    return {"done": len(tasks) - sum(len(v) for v in miss.values()), "total": len(tasks), "missing_by_model": miss,
+            "box_ok": box is None or bool(np.allclose(box, np.asarray(area, float))), "has_parts": bool(parts)}
+
+
 def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, workers: int = 3, save_every_s: float = 600.0, block_years: int = 5,
             sleep: Optional[Callable] = None, tmp_dir: Optional[Path] = None, reader: Optional[Callable] = None) -> None:
     cfg = VARIABLES[kind]
@@ -354,6 +367,15 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
     job.progress(done=total_all - len(todo), skipped=total_all - len(todo))
     job.log(f"{len(todo)} requête(s) à faire ({total_all - len(todo)} déjà en cache), blocs de {block_years} an(s), {int(workers)} simultanée(s) demandée(s), grille {len(glat)}×{len(glon)} à {cc.STEP_DEG:g}°.")
     if not todo:
+        job.log("Toutes les requêtes demandées sont déjà dans le cache de reprise : rien à télécharger.")
+        mark = cc.progress_dict(total_all, total_all, area, block_years, 0.0)
+        try:
+            man = read_manifest(store, kind)
+            if man:
+                man["progress"] = mark
+                store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"EURO-CORDEX {kind} : avancement")
+        except Exception:                                            # noqa: BLE001
+            pass
         return
     gate = None
     if int(workers) > 1:
@@ -378,6 +400,7 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"EURO-CORDEX {kind} : {name}")
+            man["progress"] = cc.progress_dict(st["done"], total_all, area, block_years, 0.0)
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"EURO-CORDEX {kind} : manifeste")
             job.log(f"Cache enregistré ({len(snap)} tableaux, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
