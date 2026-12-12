@@ -107,7 +107,8 @@ REFS = {
     "ar6_spm": ["IPCC (2021). *Climate Change 2021: The Physical Science Basis. Contribution of Working Group I to the Sixth Assessment Report*, Summary for "
                 "Policymakers (SPM). Cambridge University Press. Tableau SPM.1 (réchauffement mondial 2021-2040, 2041-2060, 2081-2100 par rapport à 1850-1900, "
                 "scénarios SSP1-2.6, SSP2-4.5, SSP5-8.5) ; B.2.4 (précipitations quotidiennes extrêmes : environ +7 % par °C de réchauffement, confiance élevée). "
-                "Les équivalences SSP ≈ RCP ne sont qu'approximatives."],
+                "Les équivalences SSP ≈ RCP ne sont qu'approximatives. Réchauffement observé : 0,85 °C pour 1995-2014 (estimation centrale, IPCC AR6 WG1, Résumé technique, encadré transversal 1) et 1,09 °C "
+                "pour 2011-2020 (valeur attribuée à l'IPCC AR6 WG1 par un article de Carbon Brief ; rapport non relu directement)."],
     "aqueduct_flood": ["WRI. *Aqueduct Floods* v2 (cartes de profondeur d'inondation fluviale et côtière, 1 km, historique, RCP4.5 et RCP8.5, horizons 2030, 2050, 2080 ; "
                        "percentiles 5, 50 et 95 de l'élévation du niveau de la mer ; option subsidence). Collection Earth Engine `WRI/Aqueduct_Flood_Hazard_Maps/V2`. "
                        "Pas de scénario RCP2.6 : le scénario faible de CatMap est une interpolation par le réchauffement (hypothèse CatMap)."],
