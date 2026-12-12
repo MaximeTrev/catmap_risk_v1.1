@@ -7306,9 +7306,17 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
     with c2:
         hsel = int(_select_help("Horizon", "Période de projection comparée à l'historique : 2030 = 2021-2040, 2050 = 2041-2060, 2080 = 2081-2100 (AR6).", list(cl_.HORIZONS), index=1,
                                 key="gl_hsel", format_func=lambda h: f"{h} ({cl_.HORIZONS[h]})"))
-    baseline = float(_num_help(c3, "Réchauffement déjà présent dans l'historique (°C, vs 1850-1900)",
-                               "Valeur non fournie par CatMap : à renseigner avec une source. 0 = tout le réchauffement AR6 est compté comme à venir (effet majoré).", left=True,
-                               min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base"))
+    with c3:
+        _bl_opts = {"p1995": "1995-2014 : 0,85 °C (AR6)", "p2011": "2011-2020 : 1,09 °C (AR6)", "manuel": "Saisie manuelle"}
+        _bl_ch = _select_help("Réchauffement déjà présent dans l'historique", "Réchauffement mondial (vs 1850-1900) déjà contenu dans l'échantillon historique : seul le réchauffement ADDITIONNEL "
+                              "(scénario − historique) est appliqué. Choisissez la période qui ressemble le plus à votre échantillon. 1995-2014 : 0,85 °C, estimation centrale AR6 (WG1, "
+                              "encadré transversal du Résumé technique). 2011-2020 : 1,09 °C (AR6 WG1, valeur lue via Carbon Brief). Ces valeurs sont des repères : un échantillon plus long (ERA5 depuis 1950, par exemple) a un "
+                              "réchauffement moyen plus faible, donc l'effet est alors légèrement sous-estimé ; « Saisie manuelle » avec 0 compte tout le réchauffement AR6 comme à venir (effet majoré). "
+                              "Valeur pour 1986-2005 non consultée.\n\n" + refs_md("ar6_spm"), list(_bl_opts), index=0, key="gl_base_ch", format_func=lambda k: _bl_opts[k])
+        if _bl_ch == "manuel":
+            baseline = float(st.number_input("Réchauffement historique (°C)", min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base"))
+        else:
+            baseline = {"p1995": 0.85, "p2011": 1.09}[_bl_ch]
     scn_shown = [k for k in shown if k in cl_.SCENARIOS]
     user_f, tc_cfg, wind_fac = {}, None, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
