@@ -10,7 +10,8 @@ Calcul en flux (voir ``_block_max``) : cumuls horaires du jour et de la veille, 
 Export : une tâche par bloc (asset « partie » ``era5land_pmax_<année>_b<bloc>_p<k>``) car un graphe d'année entière dépasse la mémoire d'Earth Engine, puis une tâche
 d'assemblage par année (maximum des parties) vers l'asset annuel.
 
-Étapes suivantes (non incluses ici) : moyenne pondérée des maxima sur la zone (bassin ou fenêtre), ajustement GEV par moments L en Python, périodes de retour.
+Le module contient aussi l'ajustement GEV par moments L et les niveaux de retour par maille (``estimate``, colonnes ``pluie_d{n}h_RP{T}_mm``) ; la colonne 24 h alimente
+l'aléa « pluie » de l'Analyse globale (``globalrisk.HAZARDS["pluie"]``) et le changement climatique (``climate.future_frame``).
 NON testé en réel depuis l'environnement de développement (réseau bloqué) : ``diagnose`` valide les bandes, les unités, le masque océan et la cohérence du calcul par blocs
 sur quelques lieux avant tout export global.
 """
