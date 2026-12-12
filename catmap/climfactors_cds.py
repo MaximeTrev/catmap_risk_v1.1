@@ -465,7 +465,10 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
         jobs.CDS_GATE.register(f"cmip6_{kind}", int(workers))
         gate = jobs.CDS_GATE
     lock = threading.Lock()
-    st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False}
+    st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False, "skipped_ex": 0}
+    fails: dict = {}
+    oks: dict = {}
+    excluded: set = set()
     import queue
     qq: "queue.Queue" = queue.Queue()
     for t in todo:
@@ -484,7 +487,9 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"CMIP6 {kind} : {name}")
-            man["progress"] = progress_dict(len(done_ids), total_all, area, block_years, band_deg)
+            man["progress"] = progress_dict(len(done_ids), total_all - sum(1 for _t in all_tasks if _t[0] in excluded), area, block_years, band_deg)
+            if excluded:
+                man["excluded_models"] = sorted(excluded)
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"CMIP6 {kind} : manifeste")
             job.log(f"Cache enregistré ({len(done_ids)} requêtes, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
@@ -523,6 +528,7 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
             add = np.stack([s_sum.ravel(), s_cnt.ravel()]).astype(np.float32)
             parts[key] = add if cur is None else (np.asarray(cur, np.float32) + add)
             done_ids.add(task_id(task))
+            oks[m] = oks.get(m, 0) + 1
             st["done"] += 1
             st["dirty"] = True
         job.progress(done=st["done"], completed=1)
@@ -534,6 +540,10 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
                 t = qq.get_nowait()
             except queue.Empty:
                 return
+            if t[0] in excluded:
+                with lock:
+                    st["skipped_ex"] += 1
+                continue
             try:
                 do(t)
             except LicenceError:
@@ -544,6 +554,11 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
             except Exception as e:                                   # noqa: BLE001
                 with lock:
                     st["errors"] += 1
+                    fails[t[0]] = fails.get(t[0], 0) + 1
+                    if fails[t[0]] >= 3 and not oks.get(t[0]) and t[0] not in excluded:
+                        excluded.add(t[0])
+                        job.log(f"Modèle {t[0]} écarté pour cette session : {fails[t[0]]} échecs consécutifs sans aucun succès (erreur côté serveur CDS pour ce modèle, par "
+                                "exemple RoocsValueError). Ses requêtes restantes ne sont pas envoyées ; retirez-le de la liste ou relancez plus tard.")
                 job.progress(errors=st["errors"])
                 job.log(f"Échec {t[0]} {t[3]} {t[4]}-{t[5]} : {type(e).__name__}: {str(e)[:250]}")
             if save_every_s and time.time() - st["last"] >= save_every_s:
