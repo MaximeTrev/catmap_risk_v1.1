@@ -272,6 +272,37 @@ def read_manifest(store, kind: str) -> dict:
         return {}
 
 
+def progress_dict(done: int, total: int, area, block_years: int, band_deg: float) -> dict:
+    """Avancement inscrit dans le manifeste : les fichiers de facteurs sont reconstruits à chaque enregistrement, même tant que le calcul est partiel."""
+    return {"done": int(done), "total": int(total), "complete": bool(total and done >= total), "box": [float(x) for x in area],
+            "block_years": int(block_years), "band_deg": float(band_deg)}
+
+
+def mark_complete(store, kind: str, prog: dict) -> None:
+    """Ajoute (ou met à jour) l'avancement dans un manifeste existant sans toucher aux fichiers de facteurs."""
+    try:
+        man = read_manifest(store, kind)
+        if man:
+            man["progress"] = prog
+            store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"{kind} : avancement")
+    except Exception:                                                  # noqa: BLE001
+        pass
+
+
+def progress_report(store, kind: str, area, models, block_years: int = 5, band_deg: float = 60.0) -> dict:
+    """Lit le cache de reprise et compare avec les requêtes prévues par ces réglages : ``{done, total, missing_by_model, box_ok}``."""
+    parts = decode_parts(store.get(parts_name(kind)))
+    done_ids = set(str(x) for x in parts["DONE"].tolist()) if "DONE" in parts else set()
+    tasks = make_tasks(tuple(models), area, block_years, band_deg)
+    miss: dict = {}
+    for t in tasks:
+        if task_id(t) not in done_ids:
+            miss.setdefault(t[0], []).append(f"{t[3]} {t[4]}-{t[5]}")
+    box = parts.get("BOX")
+    return {"done": len(tasks) - sum(len(v) for v in miss.values()), "total": len(tasks), "missing_by_model": miss,
+            "box_ok": box is None or bool(np.allclose(box, np.asarray(area, float))), "has_parts": bool(parts)}
+
+
 MIN_YEARS = 15
 
 
@@ -426,6 +457,8 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
     job.log(f"{len(models)} modèle(s), {len(todo)} requête(s) à faire ({total_all - len(todo)} déjà en cache), blocs de {block_years} an(s), bandes de {band_deg:g}° de latitude, "
             f"{int(workers)} simultanée(s) demandée(s), grille {len(glat)}×{len(glon)} à {STEP_DEG:g}°.")
     if not todo:
+        job.log("Toutes les requêtes demandées sont déjà dans le cache de reprise : rien à télécharger.")
+        mark_complete(store, kind, progress_dict(total_all, total_all, area, block_years, band_deg))
         return
     gate = None
     if int(workers) > 1:
@@ -451,6 +484,7 @@ def run_job(job, store, client, kind: str, area=EUROPE_BOX, models=DEFAULT_MODEL
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"CMIP6 {kind} : {name}")
+            man["progress"] = progress_dict(len(done_ids), total_all, area, block_years, band_deg)
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"CMIP6 {kind} : manifeste")
             job.log(f"Cache enregistré ({len(done_ids)} requêtes, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
