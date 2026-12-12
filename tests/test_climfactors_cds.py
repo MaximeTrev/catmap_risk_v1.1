@@ -199,6 +199,16 @@ class TestJob(unittest.TestCase):
         self.assertEqual(len(c2.reqs), len(rep["missing_by_model"][models[0]]))
         self.assertTrue(json.loads(store.d["rain_cmip6/manifest.json"])["progress"]["complete"])
 
+    def test_broken_model_is_excluded_after_three_failures(self):
+        models = list(cc.DEFAULT_MODELS[:5])
+        c = FakeClient(fail=lambda r: r["model"] == models[0])
+        job, store = self.run_it(c, models, workers=1)
+        n_bad = sum(1 for r in c.reqs if r["model"] == models[0])
+        self.assertLessEqual(n_bad, 4)                                # écarté après 3 échecs, pas 40 requêtes inutiles
+        man = json.loads(store.d["rain_cmip6/manifest.json"])
+        self.assertEqual(man["excluded_models"], [models[0]])
+        self.assertTrue(man["progress"]["complete"])
+
     def test_old_manifest_gets_progress_when_nothing_to_do(self):
         models = list(cc.DEFAULT_MODELS[:5])
         job, store = self.run_it(FakeClient(), models)
@@ -212,7 +222,7 @@ class TestJob(unittest.TestCase):
         models = list(cc.DEFAULT_MODELS[:5])
         c = FakeClient(fail=lambda r: r["model"] == models[0])
         job, store = self.run_it(c, models)
-        self.assertEqual(job.state()["errors"], 40)
+        self.assertTrue(3 <= job.state()["errors"] <= 5)                  # écarté après 3 échecs sans succès
         self.assertEqual(cc.build_outputs(cc.decode_parts(store.d["rain_cmip6/parts.npz"]), "rain", np.array([40.0]), np.array([0.0]))[0], {})   # 4 modèles < 5
 
     def test_bands_do_not_double_count(self):
