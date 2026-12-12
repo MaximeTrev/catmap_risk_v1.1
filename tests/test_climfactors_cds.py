@@ -177,6 +177,37 @@ class TestJob(unittest.TestCase):
         self.run_it(c2, models, store=store)
         self.assertEqual(c2.reqs, [])                                   # tout est déjà en cache
 
+    def test_progress_in_manifest_and_report(self):
+        models = list(cc.DEFAULT_MODELS[:5])
+        job, store = self.run_it(FakeClient(), models)
+        prog = json.loads(store.d["rain_cmip6/manifest.json"])["progress"]
+        self.assertTrue(prog["complete"])
+        self.assertEqual(prog["done"], prog["total"])
+        rep = cc.progress_report(store, "rain", (30, -30, 75, 45), models)
+        self.assertEqual((rep["done"], rep["missing_by_model"], rep["box_ok"]), (200, {}, True))
+
+    def test_partial_run_is_reported_partial_and_resumable(self):
+        models = list(cc.DEFAULT_MODELS[:5])
+        c = FakeClient(fail=lambda r: r["model"] == models[0] and r["experiment"] == "ssp5_8_5")
+        job, store = self.run_it(c, models)
+        prog = json.loads(store.d["rain_cmip6/manifest.json"])["progress"]
+        self.assertFalse(prog["complete"])
+        rep = cc.progress_report(store, "rain", (30, -30, 75, 45), models)
+        self.assertEqual(list(rep["missing_by_model"]), [models[0]])
+        c2 = FakeClient()
+        self.run_it(c2, models, store=store)                          # la relance ne refait que le manque
+        self.assertEqual(len(c2.reqs), len(rep["missing_by_model"][models[0]]))
+        self.assertTrue(json.loads(store.d["rain_cmip6/manifest.json"])["progress"]["complete"])
+
+    def test_old_manifest_gets_progress_when_nothing_to_do(self):
+        models = list(cc.DEFAULT_MODELS[:5])
+        job, store = self.run_it(FakeClient(), models)
+        man = json.loads(store.d["rain_cmip6/manifest.json"])
+        man.pop("progress")
+        store.d["rain_cmip6/manifest.json"] = json.dumps(man).encode()
+        self.run_it(FakeClient(), models, store=store)
+        self.assertTrue(json.loads(store.d["rain_cmip6/manifest.json"])["progress"]["complete"])
+
     def test_failures_counted_and_variant_fallback(self):
         models = list(cc.DEFAULT_MODELS[:5])
         c = FakeClient(fail=lambda r: r["model"] == models[0])
