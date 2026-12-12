@@ -98,3 +98,29 @@ def test_wind_factor_by_scenario_horizon():
     assert np.allclose(out["vent_RP50_gust"], [33.0, 27.0]) and "CMIP6 (CDS)" in notes[0]
     out2, notes2 = cl.future_frame(df, "faible", 2030, wind_fac=wf)
     assert np.allclose(out2["vent_RP50_gust"], 30.0) and "absent" in notes2[0]
+
+
+def _rain_df():
+    return pd.DataFrame({"lat": [45.0, 46.0], "lon": [2.0, 3.0], "pluie_d24h_RP100_mm": [100.0, 200.0]})
+
+
+def test_rain_theoretical_factor():
+    fut, notes = cl.future_frame(_rain_df(), "fort", 2080, baseline=0.0)
+    m = cl.rain_multiplier(cl.warming("fort", 2080))
+    assert abs(fut["pluie_d24h_RP100_mm"].iloc[0] - 100.0 * m) < 1e-9
+    assert any("Pluie" in n for n in notes)
+
+
+def test_rain_by_sh_and_user_override():
+    rf = {"by_sh": {("median", 2050): np.array([1.1, 1.2])}, "source": "CMIP6 (CDS)"}
+    fut, _ = cl.future_frame(_rain_df(), "median", 2050, rain_fac=rf)
+    assert np.allclose(fut["pluie_d24h_RP100_mm"], [110.0, 240.0])
+    fut2, n2 = cl.future_frame(_rain_df(), "fort", 2080, rain_fac=rf)           # absent pour ce scénario : inchangé
+    assert np.allclose(fut2["pluie_d24h_RP100_mm"], [100.0, 200.0]) and any("absent" in n for n in n2)
+    fut3, _ = cl.future_frame(_rain_df(), "fort", 2080, user={"pluie": 1.0})
+    assert np.allclose(fut3["pluie_d24h_RP100_mm"], [100.0, 200.0])
+
+
+def test_rain_hazard_detected():
+    from catmap import globalrisk as g
+    assert g.detect(_rain_df())["pluie"]["rps"] == {100: "pluie_d24h_RP100_mm"}
