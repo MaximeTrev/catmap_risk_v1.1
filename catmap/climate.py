@@ -129,7 +129,7 @@ def multiplier(key: str, scn: str, horizon: int, baseline: float = 0.0, user: Op
 
 def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0, user: Optional[dict] = None,
                  submersion: Optional[dict] = None, river: Optional[dict] = None, tc: Optional[dict] = None,
-                 wind_fac: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
+                 wind_fac: Optional[dict] = None, rain_fac: Optional[dict] = None) -> tuple[pd.DataFrame, list]:
     """Copie de ``df`` dont les colonnes d'intensité par période de retour sont remplacées par leur valeur future. ``submersion`` : dictionnaire
     ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}`` (profondeurs Aqueduct au même horizon) ; sinon la submersion n'est pas modifiée. ``wind_fac`` : ``{"lat_col","lon_col","fac":array}`` facteur par point (CMIP6, Severino et al. 2024, SSP5-8.5 fin de siècle) mis à l'échelle par le réchauffement. ``river`` : écarts fluviaux
     Aqueduct (futur − historique, en m) ``{"rcp4p5": {T: array}, "rcp8p5": {T: array}}``, ajoutés à la hauteur de débordement et bornés à 0 ; sinon non modifié."""
@@ -189,6 +189,24 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
             notes.append(f"{gr.HAZARDS[k].label} : ×{m_tc:.3f} dans la bande de latitude {lo:g}°–{hi:g}° (cyclones tropicaux, Knutson et al. 2020, cas {tc.get('case', 'central')}), "
                          f"inchangé ailleurs ({int(inside.sum())} point(s) concerné(s)).")
             continue
+        if k == "pluie" and not (user and user.get(k) is not None):
+            if rain_fac and "by_sh" in rain_fac:             # facteurs par point calculés pour ce scénario et cet horizon (CMIP6 ou EURO-CORDEX via le CDS)
+                fs = rain_fac["by_sh"].get((scn, horizon))
+                if fs is None:
+                    notes.append(f"Pluie : facteur {rain_fac.get('source', '')} absent pour ce scénario et cet horizon : non modifiée.")
+                    continue
+                fs = np.asarray(fs, float)
+                for c in d["rps"].values():
+                    out[c] = pd.to_numeric(df[c], errors="coerce").to_numpy(float) * fs
+                notes.append(f"Pluie : facteur {rain_fac.get('source', '')} par point ({rain_fac.get('case', 'médiane')}), calculé sur le maximum annuel de pluie journalière, "
+                             f"valable pour toutes les périodes de retour (hypothèse CatMap) ; médiane des facteurs appliqués ×{float(np.nanmedian(fs)):.3f}.")
+            else:
+                m_r = rain_multiplier(d_t)
+                for c in d["rps"].values():
+                    out[c] = pd.to_numeric(df[c], errors="coerce") * m_r
+                notes.append(f"Pluie : ×{m_r:.3f} à période de retour fixe (+{RAIN_PER_DEG * 100:g} % par °C de réchauffement additionnel, GIEC AR6 WG1 B.2.4 ; "
+                             "même facteur partout et pour toutes les durées, hypothèse CatMap).")
+            continue
         m, note = multiplier(k, scn, horizon, baseline, user)
         notes.append(note)
         if m is not None and m != 1.0:
@@ -199,11 +217,11 @@ def future_frame(df: pd.DataFrame, scn: str, horizon: int, baseline: float = 0.0
 
 def analyse_future(df: pd.DataFrame, cfg: "gr.Config", scn: str, horizons, baseline: float = 0.0, user: Optional[dict] = None,
                    submersion_by_h: Optional[dict] = None, river_by_h: Optional[dict] = None, tc: Optional[dict] = None,
-                   wind_fac: Optional[dict] = None) -> dict:
+                   wind_fac: Optional[dict] = None, rain_fac: Optional[dict] = None) -> dict:
     """{horizon: (table d'analyse, notes)} pour un scénario."""
     res = {}
     for h in horizons:
-        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h), tc, wind_fac)
+        fut, notes = future_frame(df, scn, h, baseline, user, (submersion_by_h or {}).get(h), (river_by_h or {}).get(h), tc, wind_fac, rain_fac)
         out, _ = gr.analyse(fut, cfg)
         res[h] = (out, notes)
     return res
