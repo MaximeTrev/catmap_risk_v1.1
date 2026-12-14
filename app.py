@@ -7396,8 +7396,12 @@ def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str,
     from catmap import climfactors_cds as cc_
     from catmap import climfactors_cordex as cx_
     from catmap import climfactors_severino as sv_
+    from catmap import climfactors_drought as cdr_
     mod = cc_ if src == "cmip6" else cx_
     name = "CMIP6 (CDS)" if src == "cmip6" else "EURO-CORDEX (CDS)"
+    fname = (lambda scn_, h_: cdr_.file_name(scn_, h_)) if kind == "drought" else (lambda scn_, h_: mod.file_name(kind, scn_, h_))
+    rd_man = (lambda store_: cdr_.read_manifest(store_)) if kind == "drought" else (lambda store_: mod.read_manifest(store_, kind))
+    what = {"wind": "Vent", "rain": "Pluie", "drought": "Sécheresse"}[kind]
     case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=f"gl_{src}_{kind}_case")
     case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
     ss = st.session_state
@@ -7408,7 +7412,7 @@ def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str,
         for scn in mod.SCENARIO_EXP:
             for h in mod.HORIZON_YEARS:
                 try:
-                    raw = cache.store.get(mod.file_name(kind, scn, h))
+                    raw = cache.store.get(fname(scn, h))
                     if raw:
                         files[(scn, h)] = sv_.decode(raw)
                 except Exception:                                    # noqa: BLE001
@@ -7417,24 +7421,25 @@ def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str,
         ss[f"gl_cds_wf_{kind}_{src}"] = memo
     files = memo["files"]
     if not files:
-        st.caption(f"Facteurs {name} absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (sous-onglet « {'Vent' if kind == 'wind' else 'Pluie'} {'CMIP6' if src == 'cmip6' else 'EURO-CORDEX'} (CDS) »). "
-                   + ("Sans eux, vent et tempête restent inchangés." if kind == "wind" else "Sans eux, la pluie reçoit le facteur théorique AR6."))
+        st.caption(f"Facteurs {name} absents du cache : à calculer dans « Précalculs disponibles dans cet onglet » (sous-onglet « {what} {'CMIP6' if src == 'cmip6' else 'EURO-CORDEX'} (CDS) »). "
+                   + {"wind": "Sans eux, vent et tempête restent inchangés.", "rain": "Sans eux, la pluie reçoit le facteur théorique AR6.", "drought": "Sans eux, le RGA reste inchangé."}[kind])
         return None
     lat = pd.to_numeric(base[lat_c], errors="coerce").to_numpy(float)
     lon = pd.to_numeric(base[lon_c], errors="coerce").to_numpy(float)
     try:
-        _pg = mod.read_manifest(gcc.from_secrets(_secrets(), dict(os.environ)).store, kind).get("progress")
+        _pg = rd_man(gcc.from_secrets(_secrets(), dict(os.environ)).store).get("progress")
         if _pg and not _pg.get("complete"):
             st.warning(f"Facteurs {name} PARTIELS : {_pg['done']}/{_pg['total']} requêtes enregistrées (des années ou des modèles manquent encore). Terminez le précalcul avant de vous fier aux valeurs.")
     except Exception:                                                # noqa: BLE001
         pass
-    by_sh = {k: sv_.factor_at_points(v, lat, lon, case) for k, v in files.items()}
+    by_sh = {k: sv_.factor_at_points(v, lat, lon, case, 1.5 if kind == "drought" else 0.75) for k, v in files.items()}
     cov = max((int(np.sum(f != 1.0)) for f in by_sh.values()), default=0)
     n_mod = max((int(v.get("meta", {}).get("n_models", 0) or 0) for v in files.values()), default=0)
     st.caption(f"Facteurs {name} : {len(files)}/9 fichiers scénario × horizon dans le cache ({n_mod} modèles au plus) ; {cov}/{len(base)} point(s) couverts, les autres restent inchangés. "
                +
-               ("Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap)." if kind == "wind"
-                else "Le facteur porte sur le maximum annuel de pluie journalière, appliqué à toutes les périodes de retour (hypothèse CatMap)."))
+               {"wind": "Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap).",
+                "rain": "Le facteur porte sur le maximum annuel de pluie journalière, appliqué à toutes les périodes de retour (hypothèse CatMap).",
+                "drought": "Le facteur est AI historique / AI futur sur la période la plus sèche (grille de 2°, point le plus proche à 1,5° au plus)."}[kind])
     return {"by_sh": by_sh, "case": case_lbl.lower(), "source": name}
 
 
@@ -7471,7 +7476,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         else:
             baseline = {"p1995": 0.85, "p2011": 1.09}[_bl_ch]
     scn_shown = [k for k in shown if k in cl_.SCENARIOS]
-    user_f, tc_cfg, wind_fac, rain_fac = {}, None, None, None
+    user_f, tc_cfg, wind_fac, rain_fac, dry_fac = {}, None, None, None, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
     if scn_shown and wind_keys:
         wmode = _radio_help("Vent et tempête", "Aucun facteur par défaut : le signe du changement des tempêtes en Europe n'est pas robuste (Severino et al. 2024). « Facteur saisi » : multiplicateur "
@@ -7505,6 +7510,18 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
             user_f["pluie"] = 1.0
         elif rmode.startswith("Monde") or rmode.startswith("Europe"):
             rain_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6" if rmode.startswith("Monde") else "cordex", "rain")
+    if scn_shown and "rga" in summ["aleas"]:
+        gmode = _radio_help("RGA (sécheresse)", "« Inchangé » : la classe RGA reste celle d'aujourd'hui. « Sécheresse CMIP6 (CDS) » : la classe monte de k × ln F, où F est le facteur de sécheresse "
+                            "de la période la plus sèche (AI historique / AI futur, AI = P / PET de Thornthwaite sur les 3 mois les plus secs de chaque modèle et de chaque cellule ; médiane des "
+                            "modèles ; menu Précalculs), seulement là où la classe actuelle est positive (zone argileuse). Plafond 3,5. **Le coefficient k n'est pas calé sur une étude publiée** "
+                            "(hypothèse CatMap) : les projections françaises citées (BRGM : coût ×1,5 à ×2,5, lu de seconde main) ne donnent pas de relation classe-facteur. PET en température "
+                            "seule : tend à surestimer l'aggravation (Berg et Sheffield, 2018).\n\n" + refs_md("cmip6_cds", "ar6_spm"), ["Inchangé", "Sécheresse CMIP6 (CDS)"], horizontal=True, key="gl_gmode")
+        if gmode.startswith("Sécheresse"):
+            k_rga = _num_help(st, "k (classes par unité de ln F)", "Décalage de classe RGA pour un facteur F de sécheresse : décalage = k × ln F. Exemple : F = 1,5 et k = 1 donnent +0,41 classe. "
+                              "Valeur par défaut 1 : choix CatMap, non calé.", min_value=0.0, max_value=5.0, value=1.0, step=0.1, key="gl_rga_k")
+            dry_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6", "drought")
+            if dry_fac:
+                dry_fac["k"] = float(k_rga)
     has_sub, has_deb = "submersion" in summ["aleas"], "debordement" in summ["aleas"]
     aq = st.session_state.get("gl_aq_res")
     aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(base))
@@ -7526,7 +7543,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
         have = aq_ok and (hsel in aq["data"]["coast"] or hsel in aq["data"]["river"])
         if not have:
             st.caption(f"Valeurs futures Aqueduct non lues pour {hsel} : submersion et débordement restent à leur valeur actuelle dans les courbes des scénarios.")
-    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg, "wf": wind_fac, "rf": rain_fac,
+    return {"shown": shown, "scn": scn_shown, "h": hsel, "baseline": baseline, "user": user_f, "tc": tc_cfg, "wf": wind_fac, "rf": rain_fac, "df": dry_fac,
             "aq": aq["data"]["coast"] if aq_ok else None, "rv": aq["data"]["river"] if aq_ok else None}
 
 
@@ -7559,7 +7576,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
     if "hist" in ctx["shown"]:
         outs["hist"] = out_t
     for sc_ in ctx["scn"]:
-        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"))[ctx["h"]]
+        o_, nt = cl_.analyse_future(base, cfg_t, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"), ctx.get("df"))[ctx["h"]]
         outs[sc_] = o_
         notes += nt
     if not outs:
@@ -7629,7 +7646,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
         if "hist" in ctx["shown"]:
             outs_e["hist"] = gr_.analyse(base, cfg_e)[0]
         for sc_ in ctx["scn"]:
-            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"))[ctx["h"]][0]
+            outs_e[sc_] = cl_.analyse_future(base, cfg_e, sc_, [ctx["h"]], ctx["baseline"], ctx["user"], ctx["aq"], ctx["rv"], ctx["tc"], ctx.get("wf"), ctx.get("rf"), ctx.get("df"))[ctx["h"]][0]
         import plotly.graph_objects as go
         for t in tags:
             recs = []
