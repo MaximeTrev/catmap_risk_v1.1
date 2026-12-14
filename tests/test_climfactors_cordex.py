@@ -1,3 +1,4 @@
+import json
 import pickle
 import tempfile
 import threading
@@ -116,6 +117,22 @@ class TestJob(unittest.TestCase):
         self.go(c2, sel, store=store)
         self.assertEqual(c2.reqs, [])
         self.assertGreater(n_before, 0)
+
+    def test_broken_pair_excluded_after_three_failures(self):
+        sel = {"mpi_m_mpi_esm_lr~smhi_rca4", "mpi_m_mpi_esm_lr~knmi_racmo22e", "ichec_ec_earth~knmi_racmo22e", "ichec_ec_earth~smhi_rca4", "ncc_noresm1_m~smhi_rca4",
+               "ncc_noresm1_m~gerics_remo2015", "mohc_hadgem2_es~smhi_rca4"}
+        bad = "ncc_noresm1_m~gerics_remo2015"
+        g, r = bad.split("~")
+        c = FakeClient(fail=lambda req: req["gcm_model"] == g and req["rcm_model"] == r)
+        jobs.REGISTRY.clear()
+        job = jobs.get_job("cordex_rain")
+        store = FakeStore()
+        with tempfile.TemporaryDirectory() as t:
+            cx.run_job(job, store, c, "rain", area=(42, -5, 51.5, 8.5), selection=sel, workers=1, save_every_s=0, sleep=lambda s: None, tmp_dir=t, reader=fake_reader)
+        self.assertLessEqual(sum(1 for _, q in c.reqs if q["gcm_model"] == g and q["rcm_model"] == r), 4)
+        man = json.loads(store.d["rain_cordex/manifest.json"])
+        self.assertEqual(man["excluded_pairs"], [bad])
+        self.assertTrue(man["progress"]["complete"])
 
     def test_licence_and_box(self):
         c = FakeClient()
