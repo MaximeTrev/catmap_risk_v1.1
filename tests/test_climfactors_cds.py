@@ -299,3 +299,32 @@ class TestJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeNode:
+    def __init__(self, shape, data=None, attrs=None):
+        self.shape, self.ndim, self.attrs = tuple(shape), len(shape), attrs or {}
+        self._d = data if data is not None else np.zeros(shape)
+
+    def __getitem__(self, k):
+        return self._d
+
+
+class TestFindCoords(unittest.TestCase):
+    def test_picks_time_variable_and_matching_coords(self):
+        f = {"time": FakeNode((10,)), "lat": FakeNode((4, 6)), "lon": FakeNode((4, 6)), "rlat": FakeNode((4,)), "lat_bnds": FakeNode((4, 6, 4)),
+             "other": FakeNode((3, 4, 6)), "pr": FakeNode((10, 4, 6), attrs={"coordinates": "lat lon"})}
+        name, ds = cc.pick_variable(f, 10)
+        self.assertEqual(name, "pr")
+        la, lo = cc.find_coords(f, ds)
+        self.assertEqual((la.shape, lo.shape), ((4, 6), (4, 6)))
+
+    def test_uses_other_names_and_refuses_mismatch_with_shapes(self):
+        f = {"xlat": FakeNode((4, 6)), "xlon": FakeNode((4, 6)), "lat": FakeNode((50, 60)), "lon": FakeNode((50, 60)), "pr": FakeNode((10, 4, 6))}
+        la, lo = cc.find_coords(f, f["pr"])
+        self.assertEqual(la.shape, (4, 6))
+        g = {"lat": FakeNode((50, 60)), "lon": FakeNode((50, 60)), "pr": FakeNode((10, 4, 6))}
+        with self.assertRaises(ValueError) as e:
+            cc.find_coords(g, g["pr"])
+        self.assertIn("(10, 4, 6)", str(e.exception))
+        self.assertIn("lat(50, 60)", str(e.exception))
