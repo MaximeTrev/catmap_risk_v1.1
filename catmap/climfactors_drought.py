@@ -129,15 +129,13 @@ def iter_year_months(files, scale: float = 1.0, offset: float = 0.0):
             raise ValueError("fichier NetCDF classique (non HDF5) non lisible : bibliothèque h5py requise.") from e
         with f:
             names = {k.lower(): k for k in f.keys()}
-            la = np.asarray(f[names.get("lat", names.get("latitude"))][...], float)
-            lo = np.asarray(f[names.get("lon", names.get("longitude"))][...], float)
             tn = f[names["time"]]
             tv = np.asarray(tn[...], float)
             yrs = cc.years_of(tv, cc._attr(tn, "units"), cc._attr(tn, "calendar", "standard"))
-            var = next((k for k, d in f.items() if getattr(d, "ndim", 0) == 3 and "bnds" not in k and "bounds" not in k), None)
+            var, ds = cc.pick_variable(f, len(yrs))
             if var is None:
                 raise ValueError("variable à 3 dimensions introuvable.")
-            ds = f[var]
+            la, lo = cc.find_coords(f, ds)
             fill = ds.attrs.get("_FillValue", ds.attrs.get("missing_value", None))
             fillv = float(np.ravel(fill)[0]) if fill is not None else None
             for y in np.unique(yrs):
