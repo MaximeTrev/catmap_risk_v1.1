@@ -124,3 +124,27 @@ def test_rain_by_sh_and_user_override():
 def test_rain_hazard_detected():
     from catmap import globalrisk as g
     assert g.detect(_rain_df())["pluie"]["rps"] == {100: "pluie_d24h_RP100_mm"}
+
+
+def _rga_df():
+    return pd.DataFrame({"lat": [45.0, 46.0, 47.0], "lon": [2.0, 3.0, 4.0], "rga_score_RP10": [0.0, 2.0, 3.5]})
+
+
+def test_rga_dry_factor_shift_and_clip():
+    df = _rga_df()
+    fac = {"by_sh": {("fort", 2080): np.array([2.0, np.e, 3.0])}, "source": "CMIP6 (CDS)", "k": 1.0}
+    fut, notes = cl.future_frame(df, "fort", 2080, dry_fac=fac)
+    assert fut["rga_score_RP10"].iloc[0] == 0.0                       # pas de susceptibilité : inchangé
+    assert abs(fut["rga_score_RP10"].iloc[1] - 3.0) < 1e-9            # 2 + ln(e)
+    assert fut["rga_score_RP10"].iloc[2] == cl.RGA_MAX                # plafonné
+    assert any("RGA" in n and "k" in n for n in notes)
+    fut2, _ = cl.future_frame(df, "fort", 2080, dry_fac={**fac, "k": 0.0})
+    assert np.allclose(fut2["rga_score_RP10"], df["rga_score_RP10"])
+
+
+def test_rga_unchanged_without_factor_or_missing_scenario():
+    df = _rga_df()
+    fut, _ = cl.future_frame(df, "fort", 2080)
+    assert np.allclose(fut["rga_score_RP10"], df["rga_score_RP10"])
+    fut2, n2 = cl.future_frame(df, "faible", 2030, dry_fac={"by_sh": {("fort", 2080): np.ones(3)}, "k": 1.0})
+    assert np.allclose(fut2["rga_score_RP10"], df["rga_score_RP10"]) and any("absent" in n for n in n2)
