@@ -156,6 +156,50 @@ def netcdf_files(path: Path, workdir: Path) -> list:
     return out
 
 
+def pick_variable(f, ntime: int):
+    """Variable (3 dimensions, temps en premier) du fichier : celle dont la première dimension est le temps ; à défaut la première à 3 dimensions. (nom, jeu) ou (None, None)."""
+    cands = [(k, d) for k, d in f.items() if getattr(d, "ndim", 0) == 3 and "bnds" not in k and "bounds" not in k]
+    for k, d in cands:
+        if d.shape[0] == ntime:
+            return k, d
+    return cands[0] if cands else (None, None)
+
+
+def find_coords(f, ds) -> tuple:
+    """(lat, lon) correspondant à la grille du champ ``ds`` (temps, Y, X) : 2D de forme (Y, X), ou 1D de longueurs Y et X. Cherche d'abord les noms de l'attribut ``coordinates``,
+    puis tout jeu dont le nom contient « lat » ou « lon » (xlat, lat, latitude…) ; lève ValueError avec les formes rencontrées sinon (grille tournée à coordonnées non standard)."""
+    ny, nx = ds.shape[1], ds.shape[2]
+    coord_attr = ds.attrs.get("coordinates", "") if hasattr(ds, "attrs") else ""
+    coord_attr = coord_attr.decode() if isinstance(coord_attr, bytes) else str(coord_attr)
+    first = [t for t in coord_attr.replace(",", " ").split() if t]
+    keys = list(f.keys())
+    order = [k for k in first if k in keys] + [k for k in keys if k not in first]
+    seen = []
+
+    def ok(d, which: str) -> bool:
+        sh = tuple(getattr(d, "shape", ()))
+        if len(sh) == 2:
+            return sh == (ny, nx)
+        if len(sh) == 1:
+            return sh[0] == (ny if which == "lat" else nx)
+        return False
+
+    found = {}
+    for which in ("lat", "lon"):
+        for k in order:
+            kl = k.lower()
+            if which not in kl or "bnds" in kl or "bounds" in kl or "vertices" in kl:
+                continue
+            d = f[k]
+            seen.append(f"{k}{tuple(getattr(d, 'shape', ()))}")
+            if ok(d, which):
+                found[which] = np.asarray(d[...], float)
+                break
+    if len(found) < 2:
+        raise ValueError(f"coordonnées de la grille introuvables : champ {tuple(ds.shape)} (temps, Y, X) ; jeux lat/lon rencontrés : {', '.join(seen) or 'aucun'}.")
+    return found["lat"], found["lon"]
+
+
 def iter_year_maxima(files, scale: float = 1.0, chunk_days: int = 92, min_days: int = 300):
     """Pour chaque année complète des fichiers NetCDF4 : (année, maximum annuel 2D (float32), lat, lon). Lecture par tranches de ``chunk_days`` jours : la mémoire
     reste de l'ordre d'une tranche. ``lat``/``lon`` sont 1D (grille régulière) ou 2D (grille tournée)."""
@@ -167,14 +211,12 @@ def iter_year_maxima(files, scale: float = 1.0, chunk_days: int = 92, min_days: 
             raise ValueError("fichier NetCDF classique (non HDF5) non lisible : bibliothèque h5py requise.") from e
         with f:
             names = {k.lower(): k for k in f.keys()}
-            la = np.asarray(f[names.get("lat", names.get("latitude"))][...], float)
-            lo = np.asarray(f[names.get("lon", names.get("longitude"))][...], float)
             tn = f[names["time"]]
             yrs = years_of(tn[...], _attr(tn, "units"), _attr(tn, "calendar", "standard"))
-            var = next((k for k, d in f.items() if getattr(d, "ndim", 0) == 3 and "bnds" not in k and "bounds" not in k), None)
+            var, ds = pick_variable(f, len(yrs))
             if var is None:
                 raise ValueError("variable à 3 dimensions introuvable.")
-            ds = f[var]
+            la, lo = find_coords(f, ds)
             fill = ds.attrs.get("_FillValue", ds.attrs.get("missing_value", None))
             fillv = float(np.ravel(fill)[0]) if fill is not None else None
             for y in np.unique(yrs):
