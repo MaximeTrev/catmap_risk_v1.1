@@ -361,8 +361,9 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
                 f"Reprenez avec la même boîte, ou supprimez {parts_name(kind)} dans le dépôt de cache. Calcul non lancé.")
         return
     parts["BOX"] = np.asarray(area, np.float32)
-    todo = [t for t in make_tasks(kind, set(selection) if selection else None, block_years) if _key("A", t[0], t[4], t[5]) not in parts]
-    total_all = len(make_tasks(kind, set(selection) if selection else None, block_years))
+    all_tasks = make_tasks(kind, set(selection) if selection else None, block_years)
+    todo = [t for t in all_tasks if _key("A", t[0], t[4], t[5]) not in parts]
+    total_all = len(all_tasks)
     job.s["total"] = total_all
     job.progress(done=total_all - len(todo), skipped=total_all - len(todo))
     job.log(f"{len(todo)} requête(s) à faire ({total_all - len(todo)} déjà en cache), blocs de {block_years} an(s), {int(workers)} simultanée(s) demandée(s), grille {len(glat)}×{len(glon)} à {cc.STEP_DEG:g}°.")
@@ -382,6 +383,9 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
         jobs.CDS_GATE.register(f"cordex_{kind}", int(workers))
         gate = jobs.CDS_GATE
     lock = threading.Lock()
+    fails: dict = {}
+    oks: dict = {}
+    excluded: set = set()
     st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False}
     import queue
     qq: "queue.Queue" = queue.Queue()
@@ -400,7 +404,9 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"EURO-CORDEX {kind} : {name}")
-            man["progress"] = cc.progress_dict(st["done"], total_all, area, block_years, 0.0)
+            man["progress"] = cc.progress_dict(st["done"], total_all - sum(1 for _t in all_tasks if _t[0] in excluded), area, block_years, 0.0)
+            if excluded:
+                man["excluded_pairs"] = sorted(excluded)
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"EURO-CORDEX {kind} : manifeste")
             job.log(f"Cache enregistré ({len(snap)} tableaux, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
@@ -421,6 +427,8 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
                     continue
                 if np.ndim(la) == 1 and np.ndim(lo) == 1:
                     lo, la = np.meshgrid(lo, la)
+                if np.shape(la) != np.shape(mx) or np.shape(lo) != np.shape(mx):
+                    raise ValueError(f"formes incohérentes : champ {np.shape(mx)}, latitude {np.shape(la)}, longitude {np.shape(lo)} (fichier ignoré).")
                 rows.append(bin_regrid(la, lo, np.asarray(mx)[None], glat, glon)[0].ravel())
                 ys.append(yr)
         finally:
@@ -430,6 +438,7 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             raise ValueError("aucune année complète dans la réponse.")
         with lock:
             parts[_key("A", pl, exp, a)] = encode_block(ys, np.stack(rows)).astype(np.float32)
+            oks[pl] = oks.get(pl, 0) + 1
             st["done"] += 1
             st["dirty"] = True
         job.progress(done=st["done"], completed=1)
@@ -441,6 +450,8 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
                 t = qq.get_nowait()
             except queue.Empty:
                 return
+            if t[0] in excluded:
+                continue
             try:
                 do(t)
             except cc.LicenceError:
@@ -451,6 +462,11 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             except Exception as e:                                   # noqa: BLE001
                 with lock:
                     st["errors"] += 1
+                    fails[t[0]] = fails.get(t[0], 0) + 1
+                    if fails[t[0]] >= 3 and not oks.get(t[0]) and t[0] not in excluded:
+                        excluded.add(t[0])
+                        job.log(f"Couple {t[0]} écarté pour cette session : {fails[t[0]]} échecs sans aucun succès (même cause à chaque fois). Ses requêtes restantes ne sont pas envoyées ; "
+                                "retirez-le de la sélection ou relancez après correction.")
                 job.progress(errors=st["errors"])
                 job.log(f"Échec {t[0]} {t[4]} {t[5]}-{t[6]} : {type(e).__name__}: {str(e)[:250]}")
             if save_every_s and time.time() - st["last"] >= save_every_s:
