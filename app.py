@@ -7257,12 +7257,114 @@ def _pc_cordex_block(kind: str, tab: str = "") -> None:
 
 
 
+def _pc_drought_manifest(force: bool = False) -> dict:
+    import time as _t
+    from catmap import climfactors_drought as cdr_
+    ss = st.session_state
+    m = ss.get("pc_dr")
+    if m and not force and _t.time() - m["t"] < 120:
+        return m
+    cache = gcc.from_secrets(_secrets(), dict(os.environ))
+    m = {"t": _t.time(), "man": cdr_.read_manifest(cache.store)}
+    ss["pc_dr"] = m
+    return m
+
+
+def _pc_status_drought() -> tuple:
+    js = jb_.get_job("cmip6_drought").state()
+    if js["running"]:
+        return "en cours", f"{js['done']}/{js['total']} requêtes"
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        return "indisponible", "clé Copernicus absente des secrets"
+    return _pc_status_text(_pc_drought_manifest()["man"])
+
+
+@st.fragment(run_every=10)
+def _pc_drought_block(tab: str = "") -> None:
+    from catmap import climfactors_cds as cc_
+    from catmap import climfactors_drought as cdr_
+    ss = st.session_state
+    if not cop.key_present(_secrets(), dict(os.environ)):
+        st.caption("Clé d'API Copernicus absente des secrets (`CDSAPI_KEY`) : précalcul indisponible.")
+        return
+    _help_line("Méthode et limites (sécheresse, CMIP6 mensuel, Copernicus CDS)",
+               "Pour chaque modèle CMIP6 et chaque cellule d'une grille de 2° : climatologie mensuelle (20 ans) des précipitations P et de la température T, historique 1995-2014 puis 2021-2040, "
+               "2041-2060 et 2081-2100 pour SSP1-2.6 (faible), SSP2-4.5 (médian) et SSP5-8.5 (fort). **Évapotranspiration potentielle PET** : formule de Thornthwaite (1948, "
+               "correction de Willmott et al. 1985 au-dessus de 26,5 °C, durée du jour selon la latitude), qui ne dépend que de la température ; formules écrites de mémoire, non relues dans les articles. "
+               "**Période la plus sèche** : les 3 mois consécutifs de l'historique où P / PET est minimal, propres à chaque modèle et à chaque cellule (donc différents au nord et au sud de l'équateur) ; "
+               "la même fenêtre sert pour le futur. **Facteur** F = AI historique / AI futur avec AI = somme P / somme PET sur cette fenêtre ; F > 1 : la période la plus sèche devient plus sèche ; "
+               "puis médiane et quartiles entre modèles (au moins 5). **Limites** : une formule à la température seule surestime l'évolution de la PET à long terme (Berg et Sheffield, 2018 ; "
+               "étude HESS 2026 sur l'indice d'aridité, toutes deux lues en partie) car elle ignore l'effet du CO2 sur la transpiration ; PET sur la climatologie moyenne ; P / PET n'est pas "
+               "l'humidité du sol ; modèles à grille non régulière ignorés. Une option Penman-Monteith est prévue plus tard. Un fichier de reprise par modèle, enregistré aux intervalles choisis ; le calcul reprend là où il s'est arrêté.\n\n"
+               + refs_md("cmip6_cds", "ar6_spm"), wide=True, label_style="font-size:.875rem")
+    job = jb_.get_job("cmip6_drought")
+    js = job.state()
+    man = _pc_drought_manifest()["man"]
+    if js["running"]:
+        ss["pc_dr_was"] = True
+        st.progress(min(1.0, js["done"] / max(1, js["total"])), text=f"{js['done']} / {js['total']} requêtes ({js['errors']} en échec)")
+        gt = jb_.CDS_GATE.snapshot()
+        eta = js.get("eta_s")
+        k1, k2 = st.columns(2)
+        k1.metric("Débit sur 5 min (fichiers/min)", f"{js['rate_min']:.2f}")
+        k2.metric("Débit moyen (fichiers/min)", f"{js['rate_avg_min']:.2f}")
+        k3, k4 = st.columns(2)
+        k3.metric("Requêtes simultanées (plafond partagé)", f"{gt.get('limit', 1)} (en cours : {gt.get('in_flight', 0)})")
+        k4.metric("Temps restant estimé", "—" if not eta else (f"{eta / 3600:.1f} h" if eta < 48 * 3600 else f"{eta / 86400:.1f} j"))
+        if st.button("Arrêter", key=f"pc_dr_stop_{tab}"):
+            job.stop()
+    else:
+        if ss.pop("pc_dr_was", False):
+            _pc_drought_manifest(force=True)
+            st.rerun()
+        _pc_progress_ui(man, f"pc_dr_{tab}", None)
+        c1, c2, c3, c4 = st.columns(4)
+        s_ = c1.number_input("Sud (°)", -90.0, 90.0, -60.0, 1.0, key=f"pc_dr_s_{tab}")
+        w_ = c2.number_input("Ouest (°)", -180.0, 180.0, -180.0, 1.0, key=f"pc_dr_w_{tab}")
+        n_ = c3.number_input("Nord (°)", -90.0, 90.0, 80.0, 1.0, key=f"pc_dr_n_{tab}")
+        e_ = c4.number_input("Est (°)", -180.0, 180.0, 180.0, 1.0, key=f"pc_dr_e_{tab}")
+        models = st.multiselect("Modèles CMIP6", list(cc_.DEFAULT_MODELS), default=[m for m in cc_.DEFAULT_MODELS[:12] if m != "ec_earth3"], key=f"pc_dr_m_{tab}")
+        d1, d2, d3 = st.columns(3)
+        workers = int(d1.slider("Requêtes simultanées demandées", 1, 6, 3, key=f"pc_dr_w3_{tab}"))
+        save_min = int(d2.select_slider("Enregistrement au moins toutes les (min)", options=[5, 10, 15, 30, 60], value=10, key=f"pc_dr_sv_{tab}"))
+        blk = int(d3.select_slider("Années par requête", options=[5, 10, 20], value=20, key=f"pc_dr_blk_{tab}"))
+        area = (float(s_), float(w_), float(n_), float(e_))
+        n_req = len(cdr_.make_tasks(models, blk)) if models else 0
+        st.caption(f"{n_req} requête(s) prévue(s) (monde entier : fichiers mensuels, bien plus légers que les fichiers journaliers de la pluie ; environ 1 à 2 minutes chacune, à diviser par le nombre de requêtes simultanées).")
+        if st.button("Vérifier l'avancement (lit les fichiers de reprise)", key=f"pc_dr_chk_{tab}"):
+            try:
+                _pc_report_show(cdr_.progress_report(gcc.from_secrets(_secrets(), dict(os.environ)).store, tuple(models), area, blk))
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Vérification impossible : {type(e).__name__} : {str(e)[:200]}")
+        if st.button("Calculer en arrière-plan" if not man.get("files") else "Relancer / compléter", key=f"pc_dr_go_{tab}", type="primary"):
+            try:
+                cache = gcc.from_secrets(_secrets(), dict(os.environ))
+                if not cache.persistent:
+                    st.warning("Cache non durable (secrets `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` absents) : le résultat serait perdu au redémarrage.")
+                elif not models:
+                    st.warning("Choisissez au moins un modèle.")
+                elif not (area[0] < area[2] and area[1] < area[3]):
+                    st.warning("Boîte invalide : il faut sud < nord et ouest < est.")
+                else:
+                    client = wind.make_client(cop.get_key(_secrets(), dict(os.environ)))
+                    if not job.start(lambda j: cdr_.run_job(j, cache.store, client, area, tuple(models), workers, save_min * 60.0, block_years=blk), total=n_req):
+                        st.warning("Trop de tâches actives (3 au maximum) ou calcul déjà en cours.")
+                    else:
+                        st.rerun()
+            except Exception as e:                                   # noqa: BLE001
+                st.error(f"Lancement impossible : {type(e).__name__} : {str(e)[:250]}")
+    if js["lines"]:
+        with st.expander("Journal", expanded=js["running"]):
+            st.code("\n".join(js["lines"][-15:]))
+
+
 _PRECOMPUTES = [
     {"label": "Rafale ERA5 par zone (GEV)", "tabs": _PC_TABS, "status": _pc_status_gust, "block": _pc_gust_block},
     {"label": "Pluie CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("rain"), "block": lambda tab="": _pc_cds_block("rain", tab)},
     {"label": "Vent CMIP6 (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cds("wind"), "block": lambda tab="": _pc_cds_block("wind", tab)},
     {"label": "Pluie EURO-CORDEX (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cordex("rain"), "block": lambda tab="": _pc_cordex_block("rain", tab)},
     {"label": "Vent EURO-CORDEX (CDS) : facteurs climat", "tabs": _PC_TABS, "status": lambda: _pc_status_cordex("wind"), "block": lambda tab="": _pc_cordex_block("wind", tab)},
+    {"label": "Sécheresse CMIP6 (CDS) : facteurs climat", "tabs": ("Analyse globale",), "status": _pc_status_drought, "block": lambda tab="": _pc_drought_block(tab)},
     {"label": "Vent CMIP6 : facteurs climat (Severino)", "tabs": _PC_TABS, "status": _pc_status_sev, "block": _pc_sev_block},
 ]
 
@@ -7330,6 +7432,7 @@ def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str,
     cov = max((int(np.sum(f != 1.0)) for f in by_sh.values()), default=0)
     n_mod = max((int(v.get("meta", {}).get("n_models", 0) or 0) for v in files.values()), default=0)
     st.caption(f"Facteurs {name} : {len(files)}/9 fichiers scénario × horizon dans le cache ({n_mod} modèles au plus) ; {cov}/{len(base)} point(s) couverts, les autres restent inchangés. "
+               +
                ("Le facteur porte sur la vitesse moyenne journalière maximale annuelle, appliquée aux rafales par hypothèse (CatMap)." if kind == "wind"
                 else "Le facteur porte sur le maximum annuel de pluie journalière, appliqué à toutes les périodes de retour (hypothèse CatMap)."))
     return {"by_sh": by_sh, "case": case_lbl.lower(), "source": name}
