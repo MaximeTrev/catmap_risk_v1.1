@@ -328,3 +328,34 @@ class TestFindCoords(unittest.TestCase):
             cc.find_coords(g, g["pr"])
         self.assertIn("(10, 4, 6)", str(e.exception))
         self.assertIn("lat(50, 60)", str(e.exception))
+
+
+class TestTransientRetry:
+    def _job(self):
+        class J:
+            stopping = False
+            stop_event = None
+            logs = []
+            def log(self, t): self.logs.append(t)
+        return J()
+
+    def test_size_mismatch_retried_then_ok(self, tmp_path):
+        class C:
+            n = 0
+            def retrieve(self, ds, req, target):
+                C.n += 1
+                if C.n < 3:
+                    raise AssertionError("File size mismatch 5242880 bytes instead of 24411060")
+                open(target, "wb").write(b"x")
+                return target
+        j = self._job()
+        p = cc._retrieve_task(C(), lambda v: {}, tmp_path / "a.nc", j, None, lambda s: None)
+        assert p is not None and C.n == 3 and len(j.logs) == 2
+
+    def test_filenotfound_gives_up_after_limit(self, tmp_path):
+        class C:
+            def retrieve(self, ds, req, target):
+                raise FileNotFoundError(2, "No such file or directory: 'x.nc'")
+        import pytest
+        with pytest.raises(cc.wind.WindError):
+            cc._retrieve_task(C(), lambda v: {}, tmp_path / "a.nc", self._job(), None, lambda s: None)
