@@ -4550,9 +4550,13 @@ def _wind_section():
         st.warning("Moins de 30 ans de données : l'ajustement du vent sera refusé (résultats vides).")
     n_cached = sum(wind.cell_path(c, y0, y1).exists() for c in {c for c in wind.cells_of_points(df[lat_c], df[lon_c]) if c})
     if st.session_state.get("wd_usecache", True) and list(sel) == ["vent"]:
-        st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° : le cache des GEV est consulté au lancement (mailles absentes : historique 1940 - année dernière, "
+        st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° (mailles absentes du cache : historique 1940 - année dernière, "
                    "environ 40 s par maille, une requête à la fois). Un lot dure au plus 4 minutes ; la reprise automatique ci-dessous enchaîne les lots.")
+        _gust_cache_report(df, lat_c, lon_c)
     else:
+        if list(sel) != ["vent"]:
+            st.warning("Le cache des GEV n'est utilisé que pour le **vent seul** : avec la tempête (ou le cache décoché), chaque maille est re-téléchargée sur la période choisie. "
+                       "Pour relire les mailles précalculées, ne sélectionnez que « Vent » et cochez le cache.")
         st.caption(f"{len(df)} point(s) regroupés en {cells_n} maille(s) ERA5 de 0,25° ({n_cached} déjà en cache, {cells_n - n_cached} à télécharger). Les requêtes sont en file d'attente chez Copernicus : un lot dure au plus "
                    "4 minutes ; s'il en reste, recliquez sur le bouton, les cellules déjà obtenues sont conservées.")
     b1, b2, b3 = st.columns([1, 1, 1])
@@ -6332,6 +6336,31 @@ def _scenario_gust_damage(res_: pd.DataFrame, lat_c: str, lon_c: str) -> None:
     st.download_button("Télécharger le résultat avec les dommages (CSV)", _csv_bytes(out), "catmap_scenario_vent_dommages.csv", "text/csv", key="sg_dmg_dl")
 
 
+def _gust_cache_report(df, lat_c: str, lon_c: str, event: bool = False) -> None:
+    """Contrôle du cache des GEV pour les points (AUCUN appel Copernicus) : mailles trouvées, absentes, tuiles illisibles, avec ce qui sera demandé à Copernicus."""
+    import os as _os
+    try:
+        cache = gcc.from_secrets(_secrets(), dict(_os.environ))
+        cells = [c for c in wind.cells_of_points(df[lat_c], df[lon_c]) if c]
+        rep = cache.check(cells)
+    except Exception as e:                                          # noqa: BLE001
+        st.caption(f"Contrôle du cache des GEV impossible : {type(e).__name__}: {str(e)[:200]}")
+        return
+    n, ok, ab, er = len(set(cells)), len(rep["cache"]), len(rep["absentes"]), len(rep["erreur_lecture"])
+    txt = f"Cache des GEV ({cache.store.kind}) : {ok} maille(s) sur {n} déjà calculée(s)"
+    if ab:
+        txt += f", {ab} absente(s) (historique 1940 - année dernière à télécharger)"
+    if er:
+        txt += f", {er} dans une tuile illisible"
+    if event and ok:
+        txt += f". Pour un événement, chacune des {ok} maille(s) en cache exige encore une courte requête Copernicus sur la seule période de l'événement (la rafale de l'événement n'est pas précalculée)"
+    st.caption(txt + ".")
+    if er:
+        st.warning("Lecture du cache impossible pour certaines tuiles : " + str(cache.last_error) + " (ces mailles seraient re-téléchargées à tort : vérifiez `GUST_CACHE_REPO` / `GUST_CACHE_TOKEN` et le quota GitHub, puis relancez).")
+    if ab:
+        st.caption("Mailles absentes (centre) : " + " ; ".join(f"{c[0]:+.2f}, {c[1]:+.2f}" for c in rep["absentes"][:8]) + (" …" if ab > 8 else ""))
+
+
 def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
     """Rafale ERA5 (Copernicus CDS, 0,25°) aux points : rafale max de la période et période de retour sur l'historique 1940 - année de l'événement, par maille."""
     st.markdown("**Rafale ERA5 (Copernicus) aux points**")
@@ -6362,6 +6391,7 @@ def _scenario_gust(df, lat_c, lon_c, d0, d1) -> None:
                 st.error(f"Diagnostic : {type(e).__name__}: {str(e)[:300]}")
         _gust_diag_output()
     gcache = gcc.from_secrets(_secrets(), dict(os.environ))
+    _gust_cache_report(df, lat_c, lon_c, event=True)
     st.caption(f"Cache des GEV : {gcache.store.kind}" + ("" if gcache.persistent else " (non durable : renseignez `GUST_CACHE_REPO` et `GUST_CACHE_TOKEN` dans les secrets)")
                + (f" ; fichier global du dépôt : {len(gcache.base)} mailles" if gcache.base else "") + ".")
     if st.button("Tester l'enregistrement du cache", key="scg_test"):
