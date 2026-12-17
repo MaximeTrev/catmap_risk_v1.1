@@ -134,6 +134,38 @@ class TestJob(unittest.TestCase):
         self.assertEqual(man["excluded_pairs"], [bad])
         self.assertTrue(man["progress"]["complete"])
 
+    SEL = {"mpi_m_mpi_esm_lr~smhi_rca4", "mpi_m_mpi_esm_lr~knmi_racmo22e", "ichec_ec_earth~knmi_racmo22e", "ichec_ec_earth~smhi_rca4", "ncc_noresm1_m~smhi_rca4",
+           "ncc_noresm1_m~gerics_remo2015", "mohc_hadgem2_es~smhi_rca4"}
+
+    def test_one_parts_file_per_pair_and_no_single_file(self):
+        job, store = self.go(FakeClient(), self.SEL)
+        names = [n for n in store.d if "/parts" in n]
+        self.assertNotIn("rain_cordex/parts.npz", names)
+        self.assertEqual(len(names), len(self.SEL))
+        self.assertIn(cx.pair_parts_name("rain", "ncc_noresm1_m~gerics_remo2015"), names)
+
+    def test_failing_write_of_big_pair_does_not_block_factor_files(self):
+        class Strict(FakeStore):
+            def put(self, n, data, msg=""):
+                if "/parts_" in n:
+                    raise RuntimeError("GitHub écriture : HTTP 422 Sorry, the file is too large to be processed.")
+                super().put(n, data, msg)
+        job, store = self.go(FakeClient(), self.SEL, store=Strict())
+        self.assertIn("rain_cordex/cordex_fort_2080.npz", store.d)                  # les facteurs sont écrits malgré l'échec des fichiers de reprise
+        self.assertTrue(any("Enregistrement impossible" in l for l in job.state()["lines"]))
+
+    def test_legacy_single_file_is_migrated(self):
+        job, store = self.go(FakeClient(), self.SEL)
+        legacy = {}
+        for n in [n for n in store.d if "/parts_" in n]:
+            legacy.update(cc.decode_parts(store.d.pop(n)))
+        store.d["rain_cordex/parts.npz"] = cc.encode_parts(legacy)
+        c2 = FakeClient()
+        job2, store = self.go(c2, self.SEL, store=store)
+        self.assertEqual(c2.reqs, [])                                                # rien à retélécharger : l'ancien fichier est lu
+        rep = cx.progress_report(store, "rain", (42, -5, 51.5, 8.5), self.SEL)
+        self.assertEqual(rep["done"], rep["total"])
+
     def test_licence_and_box(self):
         c = FakeClient()
 
