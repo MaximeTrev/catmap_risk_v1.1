@@ -3720,6 +3720,7 @@ def _rain_prep_section():
                 if bad:
                     msg += f" {len(bad)} année(s) avec échec de soumission, par exemple : {bad[0]['détail']}"
                 st.session_state["rf_msg"] = ("err" if bad else "ok", msg)
+                _rf_refresh_status(ee_p, ee_a, block)
             except rf.TileError as e:
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
             bar.empty()
@@ -3741,11 +3742,7 @@ def _rain_prep_section():
         d1, d2, d3 = st.columns(3)
         if d1.button("Suivre l'avancement", key="rf_status"):
             ee_p, ee_a = _ee_credentials()
-            try:
-                st.session_state["rf_stat"] = rf.status_table(ee_p, ee_a, None, block, only_selected=bool(st.session_state.get("rf_only", True)),
-                                                           force_block=bool(st.session_state.get("rf_force", False)))
-            except rf.TileError as e:
-                st.session_state["rf_msg"] = ("err", f"Échec : {e}")
+            _rf_refresh_status(ee_p, ee_a, block)
         if d2.button("Relancer les échecs", key="rf_retry"):
             ee_p, ee_a = _ee_credentials()
             try:
@@ -3763,6 +3760,7 @@ def _rain_prep_section():
                     n_c, err_c = rf.cancel_active(ee_p, ee_a)
                 st.session_state["rf_msg"] = ("err" if err_c else "ok", f"{n_c} tâche(s) annulée(s) (l'annulation peut prendre quelques instants)."
                                               + (f" Premier échec : {err_c}" if err_c else ""))
+                _rf_refresh_status(ee_p, ee_a, block)
             except Exception as e:                              # noqa: BLE001
                 st.session_state["rf_msg"] = ("err", f"Échec : {e}")
         if st.button("4. Assembler les années dont toutes les parties sont terminées", key="rf_merge"):
@@ -3780,8 +3778,20 @@ def _rain_prep_section():
             (st.success if kind == "ok" else st.error)(msg)
         if st.session_state.get("rf_stat"):
             rows, count = st.session_state["rf_stat"]
-            st.caption(" ; ".join(f"{k} : {v}" for k, v in count.items()))
+            st.caption(f"État lu à {st.session_state.get('rf_stat_time', '?')} (il ne se met pas à jour tout seul : cliquez sur « Suivre l'avancement »). "
+                       + " ; ".join(f"{k} : {v}" for k, v in count.items()))
             _stretch(st.dataframe, pd.DataFrame(rows), hide_index=True)
+
+
+def _rf_refresh_status(ee_p, ee_a, block) -> None:
+    """Relit l'état des tâches et des assets Earth Engine et l'enregistre (avec l'heure) pour l'affichage de l'onglet Pluies."""
+    import time as _t
+    ss = st.session_state
+    try:
+        ss["rf_stat"] = rf.status_table(ee_p, ee_a, None, block, only_selected=bool(ss.get("rf_only", True)), force_block=bool(ss.get("rf_force", False)))
+        ss["rf_stat_time"] = _t.strftime("%H:%M:%S")
+    except rf.TileError as e:
+        ss["rf_msg"] = ("err", f"Échec : {e}")
 
 
 def _rain_return_section(df, lat_c, lon_c, zone, name):
