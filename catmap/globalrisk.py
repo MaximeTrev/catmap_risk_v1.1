@@ -62,6 +62,10 @@ HAZARDS = {
     "pluie": Hazard("pluie", "Pluie extrême (24 h)", "mm", r"^pluie_d24h_RP(\d+)_mm$", (50.0, 100.0, 150.0), {}, "none",
                     note="Cumul de pluie sur 24 h (mm) par période de retour (ERA5-Land, ajustement GEV par moments L ; onglet Pluies). Seuils 50 / 100 / 150 mm par jour : choix CatMap, "
                          "non issus d'une source lue, à valider. Pas de fonction de dommage (approche B non appliquée)."),
+    "stagnation": Hazard("stagnation", "Stagnation d'eau (ruissellement)", "m", r"^stagnation_d24h_RP(\d+)_hauteur_m$", (0.2, 0.5, 1.0), {"ThinkHazard!": (0.2, 0.5, 1.0)}, "flood",
+                         refs=("thinkhazard",), note="Hauteur d'eau de ruissellement (m) à la fin d'une pluie de 24 h par période de retour (onglet Stagnation) : bilan de volume INDICATIF, "
+                         "non validé, qui ne retient presque rien là où l'eau s'évacue librement. Seuils 0,2 / 0,5 m de ThinkHazard! (crue) ; 1 m : choix CatMap. Courbe de dommage de "
+                         "crue appliquée par hypothèse (à lire avec prudence)."),
     "rga": Hazard("rga", "Retrait-gonflement des argiles", "classe", r"^rga_score_RP(\d+)$", (1.0, 2.0, 3.0), {}, "none",
                   note="Classe d'aléa RGA (0 à 3, plus bonus d'aggravants éventuel) : seuils = les classes elles-mêmes. Pas de fonction de dommage (approche B non appliquée)."),
     "ruissellement": Hazard("ruissellement", "Ruissellement", "classe", r"^(ruissellement_susc_classe)$", (2.0, 3.0, 4.0), {}, "none", fixed=True,
