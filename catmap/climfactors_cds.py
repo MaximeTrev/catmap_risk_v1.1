@@ -50,6 +50,9 @@ class LicenceError(Exception):
     """Licence du jeu de données non acceptée sur le compte CDS : inutile de poursuivre."""
 
 
+_TRANSIENT = re.compile(r"size mismatch|FileNotFoundError|No such file|ConnectionError|ConnectionReset|Connection (?:broken|aborted)|IncompleteRead|RemoteDisconnected|"
+                        r"ChunkedEncoding|ReadTimeout|ConnectTimeout|Timeout|HTTP (?:500|502|503|504)|\b(?:502|503|504)\b", re.I)    # téléchargement interrompu : on retente
+TRANSIENT_RETRIES = 4
 _BAD_REQUEST = re.compile(r"valid combination|invalid|unknown|not a valid|incorrect|bad request|unexpected", re.I)
 
 
@@ -426,7 +429,8 @@ def task_id(t) -> str:
 def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retries: int = 12, retry_wait_s: float = 90.0, dataset: str = DATASET) -> Optional[Path]:
     """Une requête CDS avec porte partagée, variantes de requête et reprise si file pleine ; renvoie le chemin du fichier téléchargé. None si abandon ou arrêt."""
     variant = 0
-    for attempt in range(max_retries):
+    transient = 0
+    for attempt in range(max_retries + TRANSIENT_RETRIES):
         if job.stopping:
             return None
         if gate is not None and not gate.acquire(job.stop_event):
@@ -445,6 +449,11 @@ def _retrieve_task(client, req_fn, tmp: Path, job, gate, nap: Callable, max_retr
                     gate.queue_full()
                 job.log(f"File CDS pleine, nouvelle tentative dans {int(retry_wait_s)} s.")
                 nap(retry_wait_s)
+                continue
+            if _TRANSIENT.search(msg) and not _BAD_REQUEST.search(msg) and transient < TRANSIENT_RETRIES:
+                transient += 1
+                job.log(f"Téléchargement interrompu ({msg[:90]}) : nouvelle tentative {transient}/{TRANSIENT_RETRIES} dans {int(min(retry_wait_s, 30))} s.")
+                nap(min(retry_wait_s, 30.0))
                 continue
             if _BAD_REQUEST.search(msg) and variant < len(REQUEST_VARIANTS) - 1:
                 variant += 1
