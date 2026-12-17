@@ -215,8 +215,10 @@ def _tasks_by_desc(ee, tasks: Optional[list] = None) -> dict:
         part = "merge" if mt.group(2) else (int(mt.group(3)) if mt.group(3) is not None else None)
         block = int(mt.group(4)) if mt.group(4) else None
         key = (int(mt.group(1)), part, block)
-        ts = st.get("creation_timestamp_ms", 0)
-        if key not in out or ts >= out[key][1]:
+        ts = st.get("creation_timestamp_ms", 0) or 0
+        # à date égale ou absente, une tâche active l'emporte sur une tâche terminée (sinon l'ordre de la liste d'Earth Engine masquerait les tâches en attente)
+        rank = (ts, st.get("state") in ACTIVE)
+        if key not in out or rank >= (out[key][1], out[key][0] in ACTIVE):
             out[key] = (st.get("state", "?"), ts, st.get("error_message", ""), block, st.get("id"))
     return out
 
@@ -401,7 +403,8 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
     project = ee_project or ch.parse_account(ee_account).get("project_id")
     years = years or list(range(START_YEAR, END_YEAR + 1))
     names = _asset_names(ee, project)
-    tasks = _tasks_by_desc(ee)
+    task_list = _task_list(ee)
+    tasks = _tasks_by_desc(ee, task_list)
     prog = _progress(names, tasks)
     rows, count = [], {}
     for y in years:
@@ -439,6 +442,9 @@ def status_table(ee_project: Optional[str], ee_account, years: Optional[list] = 
     def counted(nm: str) -> bool:
         m = _PART_RE.match(nm)
         return nm.startswith("era5land_pmax_") and (not only_selected or not m or int(m.group(2)) == int(block_sel))
+    for stt in ("READY", "RUNNING"):
+        count.setdefault(f"tâches {stt}", 0)                    # toujours affichés, même à zéro
+    count["tâches lues dans Earth Engine (toutes, CatMap ou non)"] = len(task_list)
     count["assets (parties + années)"] = sum(1 for nm in names if counted(nm))
     for r in shown:
         count[r["état"]] = count.get(r["état"], 0) + 1
