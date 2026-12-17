@@ -106,3 +106,23 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCheckNoCds:
+    def test_check_and_read_error(self):
+        from catmap import gustcache as g
+
+        class Boom:
+            kind = "x"; persistent = False
+            def get(self, p): raise RuntimeError("HTTP 403")
+            def put(self, *a, **k): pass
+        c = g.Cache(g.LocalStore(__import__("tempfile").mkdtemp()))
+        c.put((48.5, 2.25), 1, 2, 0.1, 80, 1940, 2024)
+        c.flush()
+        r = c.check([(48.5, 2.25), (49.0, 3.0), None])
+        assert r["cache"] == [(48.5, 2.25)] and r["absentes"] == [(49.0, 3.0)] and not r["erreur_lecture"]
+        b = g.Cache(Boom())
+        r2 = b.check([(48.5, 2.25)])
+        assert r2["erreur_lecture"] == [(48.5, 2.25)] and b.last_error
+        b.put((48.5, 2.25), 1, 2, 0.1, 80, 1940, 2024)               # une tuile illisible ne fait pas perdre l'écriture
+        assert b.lookup((48.5, 2.25)) is not None
