@@ -135,6 +135,7 @@ class Cache:
         self.tiles: dict = {}
         self.dirty: set = set()
         self.last_error: Optional[str] = None
+        self.read_errors: set = set()                                # tuiles dont la lecture a échoué (≠ tuile absente)
         self.saved = 0
         self.lock = threading.RLock()                                # accès concurrents (calculs parallèles)
 
@@ -142,10 +143,17 @@ class Cache:
         if name not in self.tiles:
             try:
                 raw = self.store.get(name)
+            except Exception as e:                                   # noqa: BLE001
+                self.last_error = f"{type(e).__name__}: {str(e)[:200]}"
+                self.read_errors.add(name)
+                return {}                                            # erreur de lecture : tuile NON mémorisée (nouvel essai au prochain appel), jamais confondue avec « absente »
+            self.read_errors.discard(name)
+            try:
                 self.tiles[name] = decode(raw) if raw else {}
             except Exception as e:                                   # noqa: BLE001
                 self.last_error = f"{type(e).__name__}: {str(e)[:200]}"
-                self.tiles[name] = {}
+                self.read_errors.add(name)
+                return {}
         return self.tiles[name]
 
     def lookup(self, cell) -> Optional[tuple]:
@@ -153,10 +161,26 @@ class Cache:
             rec = self._tile(tile_of(cell)).get(cell)
         return rec if rec is not None else self.base.get(cell)
 
+    def check(self, cells) -> dict:
+        """Contrôle SANS appel Copernicus : ``{"cache": [...], "absentes": [...], "erreur_lecture": [...]}`` (mailles trouvées / absentes du cache / dans une tuile illisible)."""
+        out: dict = {"cache": [], "absentes": [], "erreur_lecture": []}
+        for c in dict.fromkeys(cells):
+            if c is None:
+                continue
+            if self.lookup(c) is not None:
+                out["cache"].append(c)
+            elif tile_of(c) in self.read_errors:
+                out["erreur_lecture"].append(c)
+            else:
+                out["absentes"].append(c)
+        return out
+
     def put(self, cell, loc: float, alpha: float, k: float, n: int, y0: int, y1: int, p98: float = float("nan")) -> None:
         name = tile_of(cell)
         with self.lock:
-            self._tile(name)[cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1), float(p98))
+            t = self._tile(name)
+            self.tiles.setdefault(name, t)                           # tuile illisible : on repart d'une tuile vide, fusionnée avec la version distante à l'enregistrement
+            self.tiles[name][cell] = (float(loc), float(alpha), float(k), int(n), int(y0), int(y1), float(p98))
             self.dirty.add(name)
 
     def flush(self) -> int:
