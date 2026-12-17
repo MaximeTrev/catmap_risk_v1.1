@@ -300,3 +300,19 @@ class TestEstimateRain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTaskStates(unittest.TestCase):
+    def test_active_task_wins_on_equal_or_missing_timestamp(self):
+        tl = [{"description": "catmap_pmax_2001_p3_b24", "state": "READY", "id": "a"},
+              {"description": "catmap_pmax_2001_p3_b24", "state": "COMPLETED", "id": "b"},
+              {"description": "catmap_pmax_2001_p4_b24", "state": "COMPLETED", "id": "c"},
+              {"description": "catmap_pmax_2001_p4_b24", "state": "READY", "id": "d"}]
+        out = rf._tasks_by_desc(None, tl)
+        self.assertEqual(out[(2001, 3, 24)][0], "READY")
+        self.assertEqual(out[(2001, 4, 24)][0], "READY")
+
+    def test_newer_task_wins_over_older_active(self):
+        tl = [{"description": "catmap_pmax_2001_p3_b24", "state": "READY", "creation_timestamp_ms": 1000},
+              {"description": "catmap_pmax_2001_p3_b24", "state": "FAILED", "creation_timestamp_ms": 2000}]
+        self.assertEqual(rf._tasks_by_desc(None, tl)[(2001, 3, 24)][0], "FAILED")
