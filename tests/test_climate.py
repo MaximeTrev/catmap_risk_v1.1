@@ -148,3 +148,11 @@ def test_rga_unchanged_without_factor_or_missing_scenario():
     assert np.allclose(fut["rga_score_RP10"], df["rga_score_RP10"])
     fut2, n2 = cl.future_frame(df, "faible", 2030, dry_fac={"by_sh": {("fort", 2080): np.ones(3)}, "k": 1.0})
     assert np.allclose(fut2["rga_score_RP10"], df["rga_score_RP10"]) and any("absent" in n for n in n2)
+
+
+def test_stagnation_hazard_detected_and_unchanged():
+    from catmap import globalrisk as g
+    df = pd.DataFrame({"lat": [45.0], "lon": [2.0], "stagnation_d24h_RP100_hauteur_m": [0.3], "stagnation_d6h_RP100_hauteur_m": [0.1]})
+    assert g.detect(df)["stagnation"]["rps"] == {100: "stagnation_d24h_RP100_hauteur_m"}
+    fut, notes = cl.future_frame(df, "fort", 2080)
+    assert fut["stagnation_d24h_RP100_hauteur_m"].iloc[0] == 0.3 and any("Stagnation" in n for n in notes)
