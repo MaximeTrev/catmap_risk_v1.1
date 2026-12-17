@@ -7095,7 +7095,7 @@ def _pc_progress_ui(man: dict, key: str, checker) -> None:
 
 def _pc_report_show(rep: dict) -> None:
     if not rep["has_parts"]:
-        st.warning("Aucun cache de reprise (parts.npz) dans le dépôt de cache.")
+        st.warning("Aucun cache de reprise (fichiers parts*.npz) dans le dépôt de cache.")
         return
     if not rep["box_ok"]:
         st.error("La boîte saisie ne correspond pas à celle du cache de reprise : remettez la boîte utilisée au lancement.")
