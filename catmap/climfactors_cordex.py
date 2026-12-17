@@ -239,6 +239,27 @@ def parts_name(kind: str) -> str:
     return f"{VARIABLES[kind]['folder']}/parts.npz"
 
 
+def pair_parts_name(kind: str, pair: str) -> str:
+    """Un fichier de reprise PAR COUPLE modèle~RCM : un fichier unique dépassait la limite d'écriture de l'API GitHub (HTTP 422 « file too large »)."""
+    return f"{VARIABLES[kind]['folder']}/parts_{pair.replace('~', '__')}.npz"
+
+
+def pair_labels(kind: str) -> list:
+    return sorted({label(g, r) for g, r, _m, _ex in pairs(kind)})
+
+
+def load_parts(store, kind: str) -> dict:
+    """Cache de reprise complet : ancien fichier unique ``parts.npz`` (s'il existe) puis un fichier par couple (prioritaire)."""
+    parts = cc.decode_parts(store.get(parts_name(kind)))
+    for pl in pair_labels(kind):
+        parts.update(cc.decode_parts(store.get(pair_parts_name(kind, pl))))
+    return parts
+
+
+def pair_of_key(k: str) -> Optional[str]:
+    return k.split("__")[1] if k.startswith("A__") and len(k.split("__")) > 2 else None
+
+
 def manifest_name(kind: str) -> str:
     return f"{VARIABLES[kind]['folder']}/manifest.json"
 
@@ -334,7 +355,7 @@ def make_tasks(kind: str, selection: Optional[set], block_years: int) -> list:
 
 def progress_report(store, kind: str, area, selection=None, block_years: int = 5) -> dict:
     """Comparaison du cache de reprise avec les requêtes prévues : ``{done, total, missing_by_model, box_ok}``."""
-    parts = cc.decode_parts(store.get(parts_name(kind)))
+    parts = load_parts(store, kind)
     miss: dict = {}
     tasks = make_tasks(kind, set(selection) if selection else None, block_years)
     for t in tasks:
@@ -354,11 +375,12 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
     if len(glat) == 0 or len(glon) == 0:
         job.log(f"Boîte invalide {[float(x) for x in area]} (sud, ouest, nord, est) : la grille de {cc.STEP_DEG:g}° est vide. Calcul non lancé.")
         return
-    parts = cc.decode_parts(store.get(parts_name(kind)))
+    legacy = bool(cc.decode_parts(store.get(parts_name(kind))))
+    parts = load_parts(store, kind)
     box_prev = parts.get("BOX")
     if box_prev is not None and not np.allclose(box_prev, np.asarray(area, float)):
         job.log(f"Le cache de reprise existant a été construit pour la boîte {[float(x) for x in box_prev]} ; la boîte demandée est {[float(x) for x in area]}. "
-                f"Reprenez avec la même boîte, ou supprimez {parts_name(kind)} dans le dépôt de cache. Calcul non lancé.")
+                f"Reprenez avec la même boîte, ou supprimez les fichiers parts*.npz de {VARIABLES[kind]['folder']}/ dans le dépôt de cache. Calcul non lancé.")
         return
     parts["BOX"] = np.asarray(area, np.float32)
     all_tasks = make_tasks(kind, set(selection) if selection else None, block_years)
@@ -386,7 +408,10 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
     fails: dict = {}
     oks: dict = {}
     excluded: set = set()
-    st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False}
+    st = {"done": total_all - len(todo), "errors": 0, "last": time.time(), "dirty": False,
+          "dirty_pairs": {pair_of_key(k) for k in parts if pair_of_key(k)} if legacy else set()}       # migration : l'ancien fichier unique est réparti par couple au premier enregistrement
+    if legacy:
+        job.log("Ancien fichier de reprise unique détecté : il est réparti en un fichier par couple au premier enregistrement (l'ancien parts.npz peut ensuite être supprimé du dépôt de cache).")
     import queue
     qq: "queue.Queue" = queue.Queue()
     for t in todo:
@@ -395,12 +420,22 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
     def flush(final: bool = False) -> None:
         with lock:
             snap = dict(parts)
-            dirty = st["dirty"]
+            dp = set(st["dirty_pairs"])
+            dirty = st["dirty"] or bool(dp)
             st["dirty"], st["last"] = False, time.time()
         if not dirty and not final:
             return
+        saved = set()
+        for pl in sorted(dp):                                        # un échec d'écriture sur un couple n'empêche ni les autres couples ni les fichiers de facteurs
+            try:
+                sub = {k: v for k, v in snap.items() if k == "BOX" or pair_of_key(k) == pl}
+                store.put(pair_parts_name(kind, pl), cc.encode_parts(sub), f"EURO-CORDEX {kind} : reprise {pl} ({len(sub) - 1} tableaux)")
+                saved.add(pl)
+            except Exception as e:                                   # noqa: BLE001
+                job.log(f"Enregistrement impossible ({pl}) : {type(e).__name__}: {str(e)[:200]}")
+        with lock:
+            st["dirty_pairs"] -= saved
         try:
-            store.put(parts_name(kind), cc.encode_parts(snap), f"EURO-CORDEX {kind} : reprise ({len(snap)} tableaux)")
             outs, man = build_outputs(snap, kind, glat, glon)
             for name, raw in outs.items():
                 store.put(name, raw, f"EURO-CORDEX {kind} : {name}")
@@ -408,7 +443,7 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             if excluded:
                 man["excluded_pairs"] = sorted(excluded)
             store.put(manifest_name(kind), json.dumps(man, ensure_ascii=False, indent=1).encode("utf-8"), f"EURO-CORDEX {kind} : manifeste")
-            job.log(f"Cache enregistré ({len(snap)} tableaux, {len(outs)} fichier(s) de facteurs).")
+            job.log(f"Cache enregistré ({len(saved)} fichier(s) de reprise, {len(snap) - 1} tableaux, {len(outs)} fichier(s) de facteurs).")
         except Exception as e:                                       # noqa: BLE001
             job.log(f"Enregistrement impossible : {type(e).__name__}: {str(e)[:200]}")
 
@@ -441,6 +476,7 @@ def run_job(job, store, client, kind: str, area=DEFAULT_BOX, selection=None, wor
             oks[pl] = oks.get(pl, 0) + 1
             st["done"] += 1
             st["dirty"] = True
+            st["dirty_pairs"].add(pl)
         job.progress(done=st["done"], completed=1)
         job.log(f"OK {pl} {exp} {a}-{b}")
 
