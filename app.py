@@ -3605,6 +3605,7 @@ def _exposition_section():
             st.rerun()
         if st.session_state.get("ex_cache_msg"):
             st.caption(st.session_state.pop("ex_cache_msg"))
+    _tab_climate(out, lat_c, lon_c, name, "ex")
     st.caption("0 = aucun aléa modélisé à ce point (pas une garantie d'absence de risque). Débordement : JRC / Copernicus EMS GloFAS, « Global "
                "river flood hazard maps » v2.1.2, licence ODbL v1.0, cours d'eau de bassin inférieur à 500 km² non modélisés. Submersion : WRI "
                "Aqueduct Floods v2 via Google Earth Engine (utilisation non commerciale au regard de l'abonnement), environ 1 km, niveau extrême "
@@ -4050,6 +4051,7 @@ def _ruissellement_section():
     exposed = pd.to_numeric(out[rs.COLUMNS["classe"]], errors="coerce") >= 4
     _cross_table(out, new_cols, exposed, "rs_tbl", "Seulement les classes forte et très forte")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(out), "catmap_ruissellement.csv", "text/csv", key="rs_dl")
+    _tab_climate(out, lat_c, lon_c, name, "rs")
     st.caption("Indice qualitatif de susceptibilité, relatif à la zone d'analyse (bassin approché par l'unité de drainage HydroBASINS, ou fenêtre), pas une "
                "probabilité ni une hauteur d'eau. Sources : MERIT Hydro, ESA WorldCover, GCN250, HiHydroSoil, Geomorpho90m, HydroBASINS via Google Earth "
                "Engine (utilisation non commerciale au regard de l'abonnement). Vérifiez leurs conditions de réutilisation.")
@@ -4523,10 +4525,13 @@ def _wind_section():
                             "(1990 par défaut) sans cache, ou pour calculer aussi les tempêtes.\n\n" + refs_md("era5", "gev"), key="wd_usecache", value=True)
     c1, c2, c3, c4 = st.columns(4)
     rps = c1.multiselect("Périodes de retour (années)", list(wind.RPS), default=[100], key="wd_rps", format_func=_rp_fmt)
-    y0 = int(_num_help(c2, "Première année", "Plus la période est longue, plus les périodes de retour élevées sont fiables (≥ 30 ans requis).",
-                       min_value=1940, max_value=2020, value=1990, step=1, key="wd_y0"))
-    y1 = int(_num_help(c3, "Dernière année", "Dernière année de la période d'observation utilisée (ERA5 et trajectoires de tempêtes).",
-                       min_value=1950, max_value=2025, value=2023, step=1, key="wd_y1"))
+    _wd_cache = bool(st.session_state.get("wd_usecache", True)) and list(sel) == ["vent"]
+    y0 = int(_num_help(c2, "Première année" + (" (ignorée : cache)" if _wd_cache else ""), "Plus la période est longue, plus les périodes de retour élevées sont fiables (≥ 30 ans requis). "
+                       "Avec le cache des GEV (vent seul), tout l'historique 1940 - année dernière est utilisé : ce champ n'a alors aucun effet.",
+                       min_value=1940, max_value=2020, value=1940 if _wd_cache else 1990, step=1, key="wd_y0_cache" if _wd_cache else "wd_y0"))
+    y1 = int(_num_help(c3, "Dernière année" + (" (ignorée : cache)" if _wd_cache else ""), "Dernière année de la période d'observation utilisée (ERA5 et trajectoires de tempêtes). "
+                       "Avec le cache des GEV, la dernière année complète est utilisée automatiquement.",
+                       min_value=1950, max_value=2025, value=2025 if _wd_cache else 2023, step=1, key="wd_y1_cache" if _wd_cache else "wd_y1"))
     with c4:
         _help_line("Algo. tempête", "**Méthode de suivi des tempêtes** dans la réanalyse ERA5 (trajectoires Copernicus).\n\n"
                    "**tempestextremes** (TempestExtremes) : suit les minima de pression au niveau de la mer. *Hypothèse* : une tempête est un "
@@ -4645,6 +4650,7 @@ def _wind_section():
     show = merged.drop(columns=["lat_f", "lon_f"])
     _stretch(st.dataframe, show, hide_index=True)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(show), "catmap_vent_tempete.csv", "text/csv", key="wd_csv")
+    _tab_climate(out, lat_c, lon_c, name, "wd")
     if res.get("storms") is not None and len(res["storms"]):
         st.markdown(f"**Tempêtes passées près du portefeuille** ({len(res['storms'])}, algorithme {algo})")
         rk = dm["ranking"] if dm and dm.get("ranking") is not None else res["storms"].assign(nom_usuel=[wind.known_name(t) for t in res["storms"]["peak_time"]])
@@ -4785,6 +4791,7 @@ def _seisme_section():
     show = merged.drop(columns=["lat_f", "lon_f"])
     _stretch(st.dataframe, show, hide_index=True)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(show), "catmap_seisme.csv", "text/csv", key="sm_csv")
+    _tab_climate(show, lat_c, lon_c, name, "sm")
     st.caption("GEM Global Seismic Hazard Map v2023.1 (PGA à 475 ans, sol rocheux, CC BY-NC-SA 4.0, usage non commercial) ou ESHM20 (EFEHR, CC BY 4.0). "
                "Résolution ≈ 5 km : l'effet de sol (amplification) n'est pas pris en compte. Fonction de vulnérabilité à calibrer.")
 
@@ -5050,6 +5057,7 @@ def _grele_section():
     show = merged.drop(columns=["lat_f", "lon_f"])
     _stretch(st.dataframe, show, hide_index=True)
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(show), "catmap_grele.csv", "text/csv", key="gr_csv")
+    _tab_climate(show, lat_c, lon_c, name, "gh")
     st.caption("Grêle ≥ 5 cm : Battaglioli et al. (2025), Nature Geoscience, données ESSL (Zenodo 17379738, CC BY-NC-ND 4.0, usage non commercial). "
                "Fréquence modélisée par maille de 0,25° : pas une mesure au site. Classes de la carte indicatives. Taux de dommage à calibrer.")
 
@@ -5766,6 +5774,7 @@ def _secheresse_section():
     new_cols = [c for c in tab.columns if c.startswith(dg.RISK + "_") or c.startswith("rga_")]
     _cross_table(tab, new_cols, tab[dg.STATUS] == "ok", "sc_tbl", "Seulement les points calculés")
     st.download_button("Télécharger le résultat (CSV)", _csv_bytes(tab), "catmap_secheresse.csv", "text/csv", key="sc_dl")
+    _tab_climate(tab, lc_, lo_, name, "sc")
     _secheresse_map_block(name, res_, lc_, lo_)
     st.caption("Aléa : ERA5-Land (≈ 11 km) ; argile : 250 m ; arbres : 10 m ; pente : 30 m. Pas d'échelle du bâtiment et pas de taux de dommage : le croisement aléa × argile × facteurs aggravants "
                "sera défini après validation sur des sinistres. Sources via Google Earth Engine (utilisation non commerciale au regard de l'abonnement).")
@@ -6723,7 +6732,8 @@ _GL_HELP_B = ("L'intensité est convertie en **taux de dommage** par une courbe 
               "Perte annuelle moyenne = intégrale du taux sur 1/T (méthode CLIMADA).\n\n**Hypothèses** : une courbe par aléa pour tout le portefeuille ; aléas indépendants "
               "(pas de tempête + crue) ; courbes non calibrées sur vos sinistres (niveau indicatif). RGA, ruissellement : pas de courbe, approche B non appliquée.\n\n"
               + refs_md("climada", "emanuel", "jrc_damage", "schmid_hail"))
-_GL_AUTO = ("debordement", "submersion", "vent", "seisme", "grele", "ruissellement")
+_GL_AUTO = ("debordement", "submersion", "vent", "seisme", "grele", "ruissellement", "pluie", "rga")
+_GL_AUTO_DEFAULT = ("debordement", "submersion", "vent", "seisme", "grele", "ruissellement")   # pluie et RGA : lectures Earth Engine longues, à cocher volontairement
 
 
 def _gl_wind_from_cache(df: pd.DataFrame, lat_c: str, lon_c: str, msgs: list) -> pd.DataFrame:
@@ -6774,6 +6784,32 @@ def _gl_auto(base: pd.DataFrame, lat_c: str, lon_c: str, which: list) -> tuple[p
                         continue
                     res_, summ_ = rs.estimate(work, lat_c, lon_c, {"kind": "basin", "level": rs.DEFAULT_LEVEL}, ee_p, ee_a, soil=list(rs.SOIL_METHODS)[0],
                                               accum=list(rs.ACCUM_METHODS)[0], area=list(rs.AREA_METHODS)[0])
+                elif k == "pluie":
+                    ee_p, ee_a = _ee_credentials()
+                    if not ee_p:
+                        msgs.append(f"{label} : identifiants Earth Engine absents des secrets (EE_PROJECT, EE_SERVICE_ACCOUNT), aléa non calculé.")
+                        continue
+                    res_, summ_ = rf.estimate(work, lat_c, lon_c, {"kind": "basin", "level": 11}, ee_p, ee_a, periods=(10, 50, 100))
+                elif k == "rga":
+                    ee_p, ee_a = _ee_credentials()
+                    if not ee_p:
+                        msgs.append(f"{label} : identifiants Earth Engine absents des secrets (EE_PROJECT, EE_SERVICE_ACCOUNT), aléa non calculé.")
+                        continue
+                    rps_ = (10, 50, 100)
+                    sd_, _sm = dg.estimate(work, lat_c, lon_c, ee_p, ee_a, ["sswi"], ["niveau"], list(rps_), "deep", 3, 20.0, 12, "ol", dg.CLAY_THRESHOLDS, dg.TREE_H_DEFAULT, 1.0,
+                                           dg.TREE_MIN_SHARE, dg.SLOPE_DEG_DEFAULT)
+                    thr_ = dg.CLAY_THRESHOLDS
+                    sd_[dg.COLS["clay_cls"]] = [dg.clay_class(v, thr_) for v in rga.clay_values(sd_, "ol", dg.COLS["clay_ol"], dg.COLS["clay_sg"])] if dg.COLS["clay_ol"] in sd_ else np.nan
+                    res_ = pd.DataFrame(index=sd_.index)
+                    for T in rps_:
+                        lc = dg.col("niveau", "sswi", T)
+                        if lc not in sd_:
+                            continue
+                        r_ = rga.risk(sd_, "nofit", None, "ol", dg.COLS["clay_cls"], pd.to_numeric(sd_[lc], errors="coerce").to_numpy(float), "none", np.full(len(sd_), np.nan),
+                                      np.full(len(sd_), np.nan), 5.0, 0.1, dg.COLS["clay_ol"], dg.COLS["clay_sg"])
+                        res_[f"rga_score_RP{T}"] = r_["classe"]
+                    summ_ = {"en_attente": 0}
+                    msgs.append("RGA : calcul sans calibrage (classe d'argile par seuils × SSWI de niveau), sans aggravants ; pour le modèle calé sur la carte BRGM, utilisez l'onglet Sécheresse puis joignez le CSV.")
         except Exception as e:                                     # noqa: BLE001 - un aléa en échec ne doit pas arrêter les autres
             msgs.append(f"{label} : échec ({type(e).__name__} : {str(e)[:200]}).")
             continue
@@ -6849,7 +6885,9 @@ def _gl_sources(base, lat_c, lon_c):
         if st.button("Reprendre les résultats calculés dans cette session", key="gl_sess"):
             pool = []
             for key, pick in (("wd_result", lambda v: v.get("df")), ("sm_result", lambda v: v.get("df")), ("gr_result", lambda v: v.get("df") if isinstance(v, dict) else None),
-                              ("rs_result", lambda v: v[2] if isinstance(v, tuple) and len(v) > 2 else None)):
+                              ("rs_result", lambda v: v[2] if isinstance(v, tuple) and len(v) > 2 else None),
+                              ("rga_out", lambda v: v[1] if isinstance(v, tuple) and len(v) > 1 else None),
+                              ("rr_result", lambda v: v[2] if isinstance(v, tuple) and len(v) > 2 else None)):
                 v = st.session_state.get(key)
                 try:
                     d = pick(v) if v is not None else None
@@ -6866,6 +6904,13 @@ def _gl_sources(base, lat_c, lon_c):
     return base
 
 
+_KP = ["gl_"]            # préfixe des clés de widgets du bloc climat (changé temporairement pour l'afficher dans un autre onglet)
+
+
+def _K(s_: str) -> str:
+    return _KP[0] + s_
+
+
 def _hex_rgba(hex_color: str, alpha: float) -> str:
     h = hex_color.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
@@ -6876,6 +6921,8 @@ def _gl_radar(keys: list, curves: list, title: str, n: int, key: Optional[str] =
     Les courbes se masquent ou se réaffichent en cliquant sur la légende."""
     import plotly.graph_objects as go
     labels = [gr_.HAZARDS[k].label for k in keys]
+    pad = max(0, 3 - len(keys))                                    # moins de 3 aléas : axes vides (niveau 0) ajoutés pour que la courbe délimite une surface
+    labels = labels + ["\u200b" * (i + 1) for i in range(pad)]
     fig = go.Figure()
     missing = set()
     for nm, vals, color in curves:
@@ -6885,6 +6932,7 @@ def _gl_radar(keys: list, curves: list, title: str, n: int, key: Optional[str] =
             if not np.isfinite(v):
                 missing.add(gr_.HAZARDS[k].label)
             r.append(0.0 if not np.isfinite(v) else float(v))
+        r = r + [0.0] * pad
         fig.add_trace(go.Scatterpolar(r=r + r[:1], theta=labels + labels[:1], name=nm, mode="lines+markers", fill="toself", fillcolor=_hex_rgba(color, 0.5),
                                       line=dict(color=color, width=2), marker=dict(size=6, color=color),
                                       hovertemplate="%{theta} : niveau %{r:.2f}<extra>" + nm + "</extra>"))
@@ -6895,9 +6943,12 @@ def _gl_radar(keys: list, curves: list, title: str, n: int, key: Optional[str] =
                    radialaxis=dict(range=[0, n - 1], angle=270, tickangle=0, tickmode="array", tickvals=list(range(n)), ticktext=[str(i) for i in range(n)],
                                    gridcolor=navy, linecolor=navy, tickfont=dict(size=13, color="#000000"))),
         showlegend=legend, title=title, margin=dict(t=60, b=30), legend=dict(orientation="v", x=1.02, y=0.5))
-    _stretch(st.plotly_chart, fig, key=key) if key else _stretch(st.plotly_chart, fig)
-    if len(keys) < 3:
-        st.caption("Un radar se lit à partir de 3 aléas ; avec moins, les courbes sont des segments.")
+    if key:
+        _stretch(st.plotly_chart, fig, key=key)
+    else:
+        _stretch(st.plotly_chart, fig)
+    if pad:
+        st.caption(f"Moins de 3 aléas : {pad} axe(s) vide(s) (niveau 0) complètent le graphique pour dessiner une surface ; seuls les sommets nommés portent un niveau.")
     if missing:
         st.caption("Sans valeur à cette période de retour (tracés à 0) : " + ", ".join(sorted(missing)) + ".")
 
@@ -7442,7 +7493,7 @@ def _gl_cds_wind_factors(base: "pd.DataFrame", lat_c: str, lon_c: str, src: str,
     fname = (lambda scn_, h_: cdr_.file_name(scn_, h_)) if kind == "drought" else (lambda scn_, h_: mod.file_name(kind, scn_, h_))
     rd_man = (lambda store_: cdr_.read_manifest(store_)) if kind == "drought" else (lambda store_: mod.read_manifest(store_, kind))
     what = {"wind": "Vent", "rain": "Pluie", "drought": "Sécheresse"}[kind]
-    case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=f"gl_{src}_{kind}_case")
+    case_lbl = st.selectbox("Cas (dispersion entre modèles)", ["Médiane des modèles", "Quartile bas", "Quartile haut"], key=_K(f"{src}_{kind}_case"))
     case = {"Médiane des modèles": "median", "Quartile bas": "q25", "Quartile haut": "q75"}[case_lbl]
     ss = st.session_state
     memo = ss.get(f"gl_cds_wf_{kind}_{src}")
@@ -7499,23 +7550,27 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
     c1, c2, c3 = st.columns(3)
     with c1:
         shown = _ms_help("Courbes affichées", "Historique et scénarios à comparer sur le radar et le graphique d'évolution. Un clic sur la légende du graphique masque ou réaffiche aussi une courbe.",
-                         ["hist"] + list(cl_.SCENARIOS), default=["hist"] + list(cl_.SCENARIOS), key="gl_shown",
+                         ["hist"] + list(cl_.SCENARIOS), default=["hist"] + list(cl_.SCENARIOS), key=_K("shown"),
                          format_func=lambda k: "Historique" if k == "hist" else cl_.SCENARIOS[k]["label"])
     with c2:
         hsel = int(_select_help("Horizon", "Période de projection comparée à l'historique : 2030 = 2021-2040, 2050 = 2041-2060, 2080 = 2081-2100 (AR6).", list(cl_.HORIZONS), index=1,
-                                key="gl_hsel", format_func=lambda h: f"{h} ({cl_.HORIZONS[h]})"))
+                                key=_K("hsel"), format_func=lambda h: f"{h} ({cl_.HORIZONS[h]})"))
     with c3:
         _bl_opts = {"p1995": "1995-2014 : 0,85 °C (AR6)", "p2011": "2011-2020 : 1,09 °C (AR6)", "manuel": "Saisie manuelle"}
         _bl_ch = _select_help("Réchauffement déjà présent dans l'historique", "Réchauffement mondial (vs 1850-1900) déjà contenu dans l'échantillon historique : seul le réchauffement ADDITIONNEL "
                               "(scénario − historique) est appliqué. Choisissez la période qui ressemble le plus à votre échantillon. 1995-2014 : 0,85 °C, estimation centrale AR6 (WG1, "
                               "encadré transversal du Résumé technique). 2011-2020 : 1,09 °C (AR6 WG1, valeur lue via Carbon Brief). Ces valeurs sont des repères : un échantillon plus long (ERA5 depuis 1950, par exemple) a un "
                               "réchauffement moyen plus faible, donc l'effet est alors légèrement sous-estimé ; « Saisie manuelle » avec 0 compte tout le réchauffement AR6 comme à venir (effet majoré). "
-                              "Valeur pour 1986-2005 non consultée.\n\n" + refs_md("ar6_spm"), list(_bl_opts), index=0, key="gl_base_ch", format_func=lambda k: _bl_opts[k])
+                              "Valeur pour 1986-2005 non consultée.\n\n" + refs_md("ar6_spm"), list(_bl_opts), index=0, key=_K("base_ch"), format_func=lambda k: _bl_opts[k])
         if _bl_ch == "manuel":
-            baseline = float(st.number_input("Réchauffement historique (°C)", min_value=0.0, max_value=3.0, value=0.0, step=0.1, key="gl_base"))
+            baseline = float(st.number_input("Réchauffement historique (°C)", min_value=0.0, max_value=3.0, value=0.0, step=0.1, key=_K("base")))
         else:
             baseline = {"p1995": 0.85, "p2011": 1.09}[_bl_ch]
     scn_shown = [k for k in shown if k in cl_.SCENARIOS]
+    _miss = [lab for k, lab in (("rga", "RGA (sécheresse)"), ("pluie", "pluie extrême"), ("vent", "vent")) if k not in summ["aleas"] and not (k == "vent" and "tempete" in summ["aleas"])]
+    if scn_shown and _miss:
+        st.caption("Aléas sensibles au climat absents de votre table, donc sans choix d'évolution : " + ", ".join(_miss) + ". Cochez-les dans « Aléas à calculer automatiquement » (RGA et pluie : "
+                   "lectures Earth Engine longues) puis relancez « Analyser les risques », ou joignez le CSV de l'onglet correspondant (Sécheresse, Pluies, Vent).")
     user_f, tc_cfg, wind_fac, rain_fac, dry_fac = {}, None, None, None, None
     wind_keys = [k for k in ("vent", "tempete") if k in summ["aleas"]]
     if scn_shown and wind_keys:
@@ -7525,15 +7580,15 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                             "représentent pas bien les cyclones : à lire avec prudence. « Monde : CMIP6 (CDS) » et « Europe : EURO-CORDEX (CDS) » : facteurs précalculés (menu Précalculs) par scénario et horizon sur la vitesse MOYENNE journalière maximale annuelle, appliqués aux rafales par hypothèse ; CMIP6 = mondial, 1° (SSP, ~100 km natifs), EURO-CORDEX = Europe, 12 km natifs, RCP (CMIP5), moins de couples pour RCP2.6 et 4.5 : le premier est plus homogène, le second plus fin sur le relief. « Europe : facteurs CMIP6 » : rapport futur/historique du niveau de retour de l'intensité de tempête hivernale, calculé par modèle "
                             "(loi de Gumbel, moments L, maxima par saison) sur les données de Severino et al. (2024), puis médiane et quartiles entre modèles ; SSP5-8.5 2070-2100, ramené aux autres "
                             "scénarios et horizons par proportionnalité au réchauffement (hypothèse CatMap) ; dispersion forte, signe non robuste partout.\n\n" + refs_md("severino_wind", "severino_data", "knutson_tc"),
-                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)", "Europe : facteurs CMIP6 (Severino et al. 2024)", "Monde : CMIP6 (CDS, vent moyen journalier)", "Europe : EURO-CORDEX (CDS, vent moyen journalier)"], horizontal=True, key="gl_wmode")
+                            ["Inchangé", "Facteur saisi", "Cyclones tropicaux (Knutson et al. 2020)", "Europe : facteurs CMIP6 (Severino et al. 2024)", "Monde : CMIP6 (CDS, vent moyen journalier)", "Europe : EURO-CORDEX (CDS, vent moyen journalier)"], horizontal=True, key=_K("wmode"))
         if wmode == "Facteur saisi":
-            wf = st.number_input("Facteur sur la rafale à période de retour fixe ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key="gl_wf")
+            wf = st.number_input("Facteur sur la rafale à période de retour fixe ; 1 = inchangé", min_value=0.5, max_value=2.0, value=1.0, step=0.01, key=_K("wf"))
             user_f = {k: float(wf) for k in wind_keys}
         elif wmode.startswith("Cyclones"):
             w1, w2, w3 = st.columns(3)
-            lo_ = float(w1.number_input("Latitude absolue min (°)", min_value=0.0, max_value=60.0, value=5.0, step=1.0, key="gl_tc_lo"))
-            hi_ = float(w2.number_input("Latitude absolue max (°)", min_value=0.0, max_value=60.0, value=30.0, step=1.0, key="gl_tc_hi"))
-            case_ = w3.selectbox("Cas", ["central", "bas", "haut"], key="gl_tc_case")
+            lo_ = float(w1.number_input("Latitude absolue min (°)", min_value=0.0, max_value=60.0, value=5.0, step=1.0, key=_K("tc_lo")))
+            hi_ = float(w2.number_input("Latitude absolue max (°)", min_value=0.0, max_value=60.0, value=30.0, step=1.0, key=_K("tc_hi")))
+            case_ = w3.selectbox("Cas", ["central", "bas", "haut"], key=_K("tc_case"))
             tc_cfg = {"lat_col": lat_c, "band": (lo_, hi_), "case": case_}
         elif wmode.startswith("Europe : facteurs"):
             wind_fac = _gl_severino_factors(base, lat_c, lon_c)
@@ -7545,7 +7600,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                             "point, rapport futur/historique de la moyenne des maxima annuels de pluie journalière, médiane des modèles (menu Précalculs ; CMIP6 mondial, 1°, "
                             "SSP ; EURO-CORDEX Europe, RCP, plus fin). Le facteur est supposé valable pour toutes les périodes de retour (hypothèse CatMap). Sans fichier dans le cache, "
                             "le facteur théorique s'applique. « Inchangée » : aucun effet du climat.\n\n" + refs_md("ar6_spm", "cmip6_cds", "cordex_cds"),
-                            ["Théorique (+7 %/°C, AR6)", "Monde : CMIP6 (CDS)", "Europe : EURO-CORDEX (CDS)", "Inchangée"], horizontal=True, key="gl_rmode")
+                            ["Théorique (+7 %/°C, AR6)", "Monde : CMIP6 (CDS)", "Europe : EURO-CORDEX (CDS)", "Inchangée"], horizontal=True, key=_K("rmode"))
         if rmode == "Inchangée":
             user_f["pluie"] = 1.0
         elif rmode.startswith("Monde") or rmode.startswith("Europe"):
@@ -7555,10 +7610,10 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
                             "de la période la plus sèche (AI historique / AI futur, AI = P / PET de Thornthwaite sur les 3 mois les plus secs de chaque modèle et de chaque cellule ; médiane des "
                             "modèles ; menu Précalculs), seulement là où la classe actuelle est positive (zone argileuse). Plafond 3,5. **Le coefficient k n'est pas calé sur une étude publiée** "
                             "(hypothèse CatMap) : les projections françaises citées (BRGM : coût ×1,5 à ×2,5, lu de seconde main) ne donnent pas de relation classe-facteur. PET en température "
-                            "seule : tend à surestimer l'aggravation (Berg et Sheffield, 2018).\n\n" + refs_md("cmip6_cds", "ar6_spm"), ["Inchangé", "Sécheresse CMIP6 (CDS)"], horizontal=True, key="gl_gmode")
+                            "seule : tend à surestimer l'aggravation (Berg et Sheffield, 2018).\n\n" + refs_md("cmip6_cds", "ar6_spm"), ["Inchangé", "Sécheresse CMIP6 (CDS)"], horizontal=True, key=_K("gmode"))
         if gmode.startswith("Sécheresse"):
             k_rga = _num_help(st, "k (classes par unité de ln F)", "Décalage de classe RGA pour un facteur F de sécheresse : décalage = k × ln F. Exemple : F = 1,5 et k = 1 donnent +0,41 classe. "
-                              "Valeur par défaut 1 : choix CatMap, non calé.", min_value=0.0, max_value=5.0, value=1.0, step=0.1, key="gl_rga_k")
+                              "Valeur par défaut 1 : choix CatMap, non calé.", min_value=0.0, max_value=5.0, value=1.0, step=0.1, key=_K("rga_k"))
             dry_fac = _gl_cds_wind_factors(base, lat_c, lon_c, "cmip6", "drought")
             if dry_fac:
                 dry_fac["k"] = float(k_rga)
@@ -7566,7 +7621,7 @@ def _gl_climate_controls(got: dict, summ: dict, name: str, lat_c: str, lon_c: st
     aq = st.session_state.get("gl_aq_res")
     aq_ok = bool(aq and aq["name"] == name and aq["n"] == len(base))
     if scn_shown and (has_sub or has_deb):
-        if st.button(f"Lire submersion et débordement futurs à {hsel} (WRI Aqueduct, Earth Engine)", key="gl_aq"):
+        if st.button(f"Lire submersion et débordement futurs à {hsel} (WRI Aqueduct, Earth Engine)", key=_K("aq")):
             try:
                 det_b = gr_.detect(base)
                 rs_ = sorted(det_b["submersion"]["rps"]) if has_sub else []
@@ -7592,15 +7647,15 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
     base = got["base"]
     st.markdown("**Radar des niveaux par aléa**")
     r1, r2, r3 = st.columns(3)
-    T = int(r1.number_input("Période de retour (ans)", min_value=2, max_value=10000, value=100, step=10, key="gl_rp"))
+    T = int(r1.number_input("Période de retour (ans)", min_value=2, max_value=10000, value=100, step=10, key=_K("rp")))
     with r2:
         appr = _radio_help("Approche", "**A** : niveau d'après des seuils d'intensité par aléa. **B** : niveau d'après le taux de dommage (courbes de vulnérabilité). "
-                           "« A et B » affiche les deux radars côte à côte.", ["A", "B", "A et B"], horizontal=True, key="gl_tag",
+                           "« A et B » affiche les deux radars côte à côte.", ["A", "B", "A et B"], horizontal=True, key=_K("tag"),
                            format_func=lambda t: {"A": "A – aléa", "B": "B – dommage", "A et B": "A et B"}[t])
     tags = ["A", "B"] if appr == "A et B" else [appr]
     with r3:
         scope = _radio_help("Portée", "Moyenne du portefeuille (par défaut), un bâtiment, un radar par bâtiment (12 premiers) ou un radar par pays (12 plus fréquents).",
-                            ["Moyenne du portefeuille", "Un bâtiment", "Bâtiment par bâtiment", "Pays par pays"], key="gl_scope")
+                            ["Moyenne du portefeuille", "Un bâtiment", "Bâtiment par bâtiment", "Pays par pays"], key=_K("scope"))
     cols_b = list(base.columns)
     gi = _guess_col(cols_b, ("name", "nom", "site", "entreprise"))
     name_col = cols_b[gi - 1] if gi else None
@@ -7608,7 +7663,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
     country_col = cols_b[ci - 1] if ci else None
     row = None
     if scope == "Un bâtiment":
-        row = int(st.number_input("Ligne du bâtiment (à partir de 1)", min_value=1, max_value=len(base), value=1, key="gl_row")) - 1
+        row = int(st.number_input("Ligne du bâtiment (à partir de 1)", min_value=1, max_value=len(base), value=1, key=_K("row"))) - 1
     cfg_t = gr_.Config(edges=cfg.edges, curves=cfg.curves, ratio_edges=cfg.ratio_edges, rps=(T,), n_classes=n)
     outs: dict = {}
     notes: list = []
@@ -7645,7 +7700,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
         cs = st.columns(len(tags))
         for c_, t in zip(cs, tags):
             with c_:
-                _gl_radar(keys, curves(t, None, row), f"{pal[t]} – période de retour {T} ans", n, key=f"gl_radar_main_{t}")
+                _gl_radar(keys, curves(t, None, row), f"{pal[t]} – période de retour {T} ans", n, key=_K(f"radar_main_{t}"))
     elif scope == "Bâtiment par bâtiment":
         lim = min(len(base), 12)
         st.caption(f"{lim} premiers bâtiments sur {len(base)} (le tableau CSV contient tous les bâtiments).")
@@ -7656,7 +7711,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
             for i in range(lim):
                 with gcols[i % 3]:
                     nm = str(base[name_col].iloc[i]) if name_col else f"Bâtiment {i + 1}"
-                    _gl_radar(keys, curves(t, None, i), nm[:40], n, key=f"gl_radar_b{i}_{t}", legend=(i == 0))
+                    _gl_radar(keys, curves(t, None, i), nm[:40], n, key=_K(f"radar_b{i}_{t}"), legend=(i == 0))
     else:
         if not country_col:
             st.caption("Aucune colonne de pays reconnue (nom contenant « pays » ou « country ») : radar par pays indisponible.")
@@ -7670,7 +7725,7 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
                 for i, c_ in enumerate(order):
                     mk = (ctry == c_).to_numpy()
                     with gcols[i % 3]:
-                        _gl_radar(keys, curves(t, mk), f"{c_} ({int(mk.sum())})", n, key=f"gl_radar_c{i}_{t}", legend=(i == 0))
+                        _gl_radar(keys, curves(t, mk), f"{c_} ({int(mk.sum())})", n, key=_K(f"radar_c{i}_{t}"), legend=(i == 0))
     for t in tags:
         mean_c, max_c = f"analyse_moyen_RP{T}_niveau_{t}", f"analyse_max_RP{T}_niveau_{t}"
         if mean_c in outs.get("hist", first).columns:
@@ -7705,13 +7760,16 @@ def _gl_radar_section(got: dict, summ: dict, cfg: "gr_.Config", n: int, ctx: dic
                 fg.add_trace(go.Scatter(x=evo["Période de retour"], y=evo[label(k)], name=label(k), mode="lines+markers", line=dict(color=cl_.curve_color(k), width=2.5)))
             fg.update_layout(xaxis=dict(type="log", title="Période de retour (ans)"), yaxis=dict(title=f"Niveau moyen du portefeuille (0 à {n - 1})", range=[0, n - 1]),
                              margin=dict(t=30, b=30), title=f"Niveau moyen par période de retour, horizon {ctx['h']} ({pal[t]})")
-            _stretch(st.plotly_chart, fg, key=f"gl_evo_{t}")
+            _stretch(st.plotly_chart, fg, key=_K(f"evo_{t}"))
     return {"T": T, "out_t": out_t, "name_col": name_col}
 
 
 def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label: str, n: int) -> None:
     import folium
+    out = out.loc[:, ~out.columns.duplicated()]
     d = out.assign(_v=pd.to_numeric(out[col], errors="coerce"))
+    d[lat_c] = pd.to_numeric(d[lat_c].astype(str).str.replace(",", ".", regex=False), errors="coerce")        # les CSV sont lus en texte
+    d[lon_c] = pd.to_numeric(d[lon_c].astype(str).str.replace(",", ".", regex=False), errors="coerce")
     d = d.dropna(subset=[lat_c, lon_c])
     center = (float(d[lat_c].mean()), float(d[lon_c].mean())) if len(d) else (46.6, 2.5)
     m = _ev_base_map(center, 6)
@@ -7732,6 +7790,55 @@ def _gl_map(out: pd.DataFrame, lat_c: str, lon_c: str, name_col, col: str, label
     st.markdown(f"<div style='font-size:.8rem'>Niveau :{leg}</div>", unsafe_allow_html=True)
     if len(d) > 3000:
         st.caption(f"Carte limitée aux 3000 premiers points sur {len(d)} ; le CSV contient tous les points.")
+
+
+def _gl_default_curves(keys: list) -> dict:
+    """Courbes de dommage par défaut de l'Analyse globale (sans interface) : JRC Europe commercial, Emanuel 25,7 / 74,7 m/s, séisme θ = 0,6 g et β = 0,6, grêle Schmid (premier actif)."""
+    curves: dict = {}
+    for k in keys:
+        h = gr_.HAZARDS[k]
+        try:
+            if h.curve_kind == "flood":
+                jrc = dmg.load_jrc_local()
+                if jrc and jrc.get("curves"):
+                    curves[k] = dmg.jrc_curve_for(jrc, "Europe", "commercial")
+            elif h.curve_kind == "gust":
+                curves[k] = dmg.emanuel_curve(25.7, 74.7)
+            elif h.curve_kind == "pga":
+                curves[k] = sm.vulnerability_curve(0.6, 0.6)
+            elif h.curve_kind == "hail":
+                a0 = next(iter(hl.SCHMID_PARAMS))
+                curves[k] = hl.event_curve(hl.schmid_mdr(hl.HAIL_SIZE_MM, a0))
+        except Exception:                                          # noqa: BLE001 - une courbe indisponible ne bloque pas l'approche A
+            pass
+    return curves
+
+
+def _tab_climate(res, lat_c: str, lon_c: str, name: str, tab: str) -> None:
+    """Évolution du niveau de risque avec le changement climatique, depuis l'onglet d'un aléa : mêmes méthodes et mêmes réglages que l'Analyse globale
+    (seuils et courbes par défaut), appliquées aux colonnes d'aléa du résultat de l'onglet."""
+    if not isinstance(res, pd.DataFrame) or res.empty or not lat_c or lat_c not in res or lon_c not in res:
+        return
+    det = gr_.detect(res)
+    if not det:
+        return
+    st.markdown("**Évolution avec le changement climatique (facultatif)**")
+    if not st.checkbox("Estimer l'évolution du risque (scénarios du GIEC) pour ces résultats", value=False, key=f"{tab}cc_on"):
+        st.caption("Compare l'historique à SSP1-2.6, SSP2-4.5 et SSP5-8.5 aux horizons 2030, 2050 et 2080, avec les réglages par défaut de l'Analyse globale "
+                   "(seuils d'intensité et courbes de dommage par défaut) ; pour les personnaliser, utilisez l'onglet Analyse globale.")
+        return
+    old = _KP[0]
+    _KP[0] = f"{tab}cc_"
+    try:
+        base = res.reset_index(drop=True)
+        cfg = gr_.Config(edges={k: gr_.default_edges(gr_.HAZARDS[k], None, 4) for k in det}, curves=_gl_default_curves(list(det)),
+                         ratio_edges=gr_.default_ratio_edges(4), rps=tuple(gr_.RP_GRID_DEFAULT), n_classes=4)
+        out, summ = gr_.analyse(base, cfg)
+        got = {"name": name, "base": base, "out": out, "summ": summ, "cfg": cfg, "lat": lat_c, "lon": lon_c}
+        ctx = _gl_climate_controls(got, summ, name, lat_c, lon_c)
+        _gl_radar_section(got, summ, cfg, 4, ctx)
+    finally:
+        _KP[0] = old
 
 
 def _global_section():
@@ -7755,7 +7862,7 @@ def _global_section():
     det = gr_.detect(base)
 
     st.markdown("**1. Aléas**")
-    auto_sel = st.multiselect("Aléas à calculer automatiquement s'ils manquent", list(_GL_AUTO), default=list(_GL_AUTO), key="gl_auto_sel",
+    auto_sel = st.multiselect("Aléas à calculer automatiquement s'ils manquent", list(_GL_AUTO), default=list(_GL_AUTO_DEFAULT), key="gl_auto_sel",
                               format_func=lambda k: gr_.HAZARDS[k].label)
     todo = [k for k in auto_sel if k not in det]
     b1, b2 = st.columns([1, 3])
