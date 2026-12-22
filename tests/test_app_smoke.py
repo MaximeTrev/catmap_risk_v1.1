@@ -871,6 +871,34 @@ class TestAppSmoke(unittest.TestCase):
         app, st = self._gl_run("Moyenne du portefeuille", scn=["hist", "fort"], extra={"gl_tag": "A"})
         self.assertEqual(len(st.polar), 2)
 
+
+    def test_tab_climate_from_a_hazard_tab_pads_radar_and_keeps_keys_separate(self):
+        import pandas as pd
+        df = pd.DataFrame({"lat": ["44.0", "45.0"], "long": ["1.0", "2.0"], "seisme_RP475_pga": [0.1, 0.3]})
+        app, st = self.load({})
+        app.st.checkbox = lambda label, value=False, **k: True if k.get("key") == "smcc_on" else value       # la fausse case ignore le script
+        app._tab_climate(df, "lat", "long", "pts.csv", "sm")
+        self.assertEqual(app._KP[0], "gl_")                                     # préfixe restauré
+        self.assertFalse([c for c in st.calls if c[0] == "error"], st.calls)
+        self.assertTrue(st.polar)
+        self.assertTrue(all(len(k["r"]) == 4 for k in st.polar), [len(k["r"]) for k in st.polar])   # 1 aléa + 2 axes vides + fermeture
+        app2, st2 = self.load({})                                              # case décochée : rien n'est calculé
+        app2._tab_climate(df, "lat", "long", "pts.csv", "sm")
+        self.assertFalse(st2.polar)
+
+    def test_global_map_accepts_text_coordinates(self):
+        import pandas as pd
+        app, st = self.load({})
+        out = pd.DataFrame({"lat": ["44,5", "45.0"], "long": ["1,0", "2.0"], "name": ["A", "B"], "analyse_moyen_RP100_niveau_A": [1.0, 2.0]})
+        app._gl_map(out, "lat", "long", "name", "analyse_moyen_RP100_niveau_A", "Niveau moyen", 4)
+        self.assertFalse([c for c in st.calls if c[0] in ("error", "exception")], st.calls)
+
+    def test_wind_year_defaults_are_1940_with_cache(self):
+        import inspect
+        app, st = self.load({})
+        src = inspect.getsource(app._wind_section)
+        self.assertIn("value=1940 if _wd_cache else 1990", src)
+
     def test_precompute_panel_status_and_tabs(self):
         app, st = self.load({})
         for p_ in app._PRECOMPUTES:
